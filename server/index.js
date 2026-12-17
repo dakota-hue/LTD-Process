@@ -66,7 +66,8 @@ export async function buildApp() {
   });
 
   app.use(asyncRoute(async (req, res, next) => {
-    if (!req.path.startsWith("/api/") || req.path === "/api/health" || req.path.startsWith("/api/portal/")) {
+    const routePath = req.path.toLowerCase();
+    if (!routePath.startsWith("/api/") || routePath === "/api/health" || routePath.startsWith("/api/portal/")) {
       next();
       return;
     }
@@ -333,6 +334,14 @@ export async function buildApp() {
   });
 
   app.use(express.static(path.join(__dirname, "..", "public")));
+
+  app.use((req, res) => {
+    if (req.path.toLowerCase().startsWith("/api/")) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    res.status(404).type("text").send("Not found.");
+  });
 
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);

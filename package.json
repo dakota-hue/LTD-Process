@@ -5,8 +5,8 @@
   "type": "module",
   "description": "LTD Step-by-Step Process — deal desk for LTD Property Group",
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning server/index.js",
-    "build": "node --disable-warning=ExperimentalWarning --check server/index.js && node --disable-warning=ExperimentalWarning --check server/db.js && node --disable-warning=ExperimentalWarning --check server/logic.js && node --disable-warning=ExperimentalWarning --check server/gates.js && node --disable-warning=ExperimentalWarning --check server/template.js && node --disable-warning=ExperimentalWarning --check server/seed.js && node --disable-warning=ExperimentalWarning --check server/fields.js && node --disable-warning=ExperimentalWarning --check public/app.js && node scripts/migrate.mjs",
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "build": "node --disable-warning=ExperimentalWarning --check server.js && node --disable-warning=ExperimentalWarning --check server/index.js && node --disable-warning=ExperimentalWarning --check server/db.js && node --disable-warning=ExperimentalWarning --check server/logic.js && node --disable-warning=ExperimentalWarning --check server/gates.js && node --disable-warning=ExperimentalWarning --check server/template.js && node --disable-warning=ExperimentalWarning --check server/seed.js && node --disable-warning=ExperimentalWarning --check server/fields.js && node --disable-warning=ExperimentalWarning --check public/app.js && node scripts/migrate.mjs",
     "test": "node --disable-warning=ExperimentalWarning server/selftest.js"
   },
   "dependencies": {

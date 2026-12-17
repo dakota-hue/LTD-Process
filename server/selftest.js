@@ -6,10 +6,10 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ltd-test-"));
 process.env.LTD_PGLITE_DIR = dir;
 process.env.PORT = "0";
 
-const { start } = await import("./index.js");
+const { default: app } = await import("../server.js");
 const { buildPdf } = await import("./pdf.js");
 
-const server = await start(0);
+const server = app.listen(0, "127.0.0.1");
 await new Promise((resolve) => server.once("listening", resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 let failed = 0;
@@ -23,10 +23,16 @@ function assert(cond, message) {
   }
 }
 
-const health = await fetch(`${base}/api/health`).then((res) => res.json());
+const healthRes = await fetch(`${base}/api/health`);
+const healthText = await healthRes.text();
+assert(healthRes.ok && healthText.startsWith("{"), "health is json");
+const health = JSON.parse(healthText);
 assert(health.ok && health.externalWrites === false, "health and writes off");
 
-const me = await fetch(`${base}/api/me`).then((res) => res.json());
+const meRes = await fetch(`${base}/api/me`);
+const meText = await meRes.text();
+assert(meRes.headers.get("content-type")?.includes("application/json") && meText.startsWith("{"), "me is json");
+const me = JSON.parse(meText);
 assert(me.name === "Dev Viewer" && me.email === "dev@example.com" && me.role === "team", "signed-in viewer is the local desk user");
 const spoofed = await fetch(`${base}/api/me`, {
   headers: { "x-grok-user-email": "dakota@selltoltd.com", "x-user-email": "attacker@example.com" },
