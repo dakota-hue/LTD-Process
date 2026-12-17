@@ -1,0 +1,16 @@
+{
+  "name": "ltd-step-by-step-process",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "LTD Step-by-Step Process — deal desk for LTD Property Group",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "build": "node --disable-warning=ExperimentalWarning --check server/index.js && node --disable-warning=ExperimentalWarning --check server/db.js && node --disable-warning=ExperimentalWarning --check server/logic.js && node --disable-warning=ExperimentalWarning --check server/gates.js && node --disable-warning=ExperimentalWarning --check server/template.js && node --disable-warning=ExperimentalWarning --check server/seed.js && node --disable-warning=ExperimentalWarning --check server/fields.js && node --disable-warning=ExperimentalWarning --check public/app.js",
+    "test": "node --disable-warning=ExperimentalWarning server/selftest.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.2"
+  }
+}

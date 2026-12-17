@@ -1,0 +1,1228 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { dataDir, getDb } from "./db.js";
+import {
+  COLUMN_MAP,
+  DISPO_EMAIL,
+  DISPO_LABEL,
+  HBS_EMAIL,
+  PURCHASE_EXITS,
+  SALE_EXITS,
+  TC_EMAIL,
+  sectionLabel,
+} from "./fields.js";
+import { decorateFields, evaluateForm } from "./gates.js";
+import { buildPdf } from "./pdf.js";
+import { DEFAULT_TEMPLATE, STAGES } from "./template.js";
+
+export function nowIso() {
+  return new Date().toISOString();
+}
+
+export function todayISO(now = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Indiana/Indianapolis" }).format(now);
+}
+
+export function addBusinessDays(iso, count) {
+  if (!iso) return "";
+  const date = new Date(`${iso}T12:00:00Z`);
+  let left = count;
+  while (left > 0) {
+    date.setUTCDate(date.getUTCDate() + 1);
+    const day = date.getUTCDay();
+    if (day !== 0 && day !== 6) left -= 1;
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+export function daysBetween(start, end) {
+  if (!start || !end) return null;
+  const ms = Date.parse(`${end}T12:00:00Z`) - Date.parse(`${start}T12:00:00Z`);
+  if (Number.isNaN(ms)) return null;
+  return Math.round(ms / 86400000);
+}
+
+export function normKey(street, zip) {
+  const streetKey = String(street || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const zipKey = String(zip || "").replace(/\D/g, "");
+  return `${streetKey}|${zipKey}`;
+}
+
+export function httpError(status, message, extra = {}) {
+  const error = new Error(message);
+  error.status = status;
+  Object.assign(error, extra);
+  return error;
+}
+
+function parseJson(value, fallback) {
+  try {
+    return JSON.parse(value || "");
+  } catch {
+    return fallback;
+  }
+}
+
+export function userByEmail(email) {
+  if (!email) return null;
+  return getDb().prepare("SELECT * FROM users WHERE lower(email) = ?").get(String(email).toLowerCase()) || null;
+}
+
+export function assigneesFor(dealLike) {
+  const acq = userByEmail(HBS_EMAIL[dealLike.hbs_name || dealLike.hbsName]);
+  const tc = userByEmail(TC_EMAIL[dealLike.tc_name || dealLike.tcName]);
+  const dispo = userByEmail(DISPO_EMAIL[dealLike.dispo_code || dealLike.dispoCode]);
+  return {
+    acqUserId: acq?.id || null,
+    tcUserId: tc?.id || null,
+    dispoUserId: dispo?.id || null,
+  };
+}
+
+function loadDeal(id) {
+  const deal = getDb().prepare("SELECT * FROM deals WHERE id = ?").get(id);
+  if (!deal) throw httpError(404, "Deal not found.");
+  return deal;
+}
+
+function loadTasks(dealId) {
+  return getDb().prepare("SELECT * FROM tasks WHERE deal_id = ? ORDER BY sort, id").all(dealId);
+}
+
+function loadFiles(dealId) {
+  return getDb().prepare("SELECT * FROM files WHERE deal_id = ? ORDER BY id").all(dealId);
+}
+
+export function isFallout(deal) {
+  return Boolean(
+    deal.mr_status ||
+      deal.fror_status ||
+      deal.exit_strategy === "Mutual Release" ||
+      deal.exit_strategy === "FROR",
+  );
+}
+
+export function applies(task, deal) {
+  const branch = task.branch || "all";
+  if (branch === "all") return true;
+  if (branch === "purchase") return PURCHASE_EXITS.has(deal.exit_strategy);
+  if (branch === "sale") return SALE_EXITS.has(deal.exit_strategy);
+  if (branch === "novation") return deal.exit_strategy === "Novation";
+  if (branch === "rental") return deal.exit_strategy === "Rental";
+  if (branch === "financing") return deal.deal_type === "Financing";
+  if (branch === "reschedule") return !!deal.closing_rescheduled;
+  if (branch === "tenant_paying") return !!deal.has_tenant && Number(deal.tenant_paying) === 1;
+  if (branch === "tenant_not_paying") return !!deal.has_tenant && Number(deal.tenant_paying) === 0;
+  if (branch === "fallout_mr") return Boolean(deal.mr_status || deal.exit_strategy === "Mutual Release");
+  if (branch === "fallout_fror") return Boolean(deal.fror_status || deal.exit_strategy === "FROR");
+  return true;
+}
+
+export function isWaived(task, deal) {
+  if (!isFallout(deal)) return false;
+  if (task.branch === "fallout_mr" || task.branch === "fallout_fror") return false;
+  if (task.status === "complete" || task.status === "overridden") return false;
+  return true;
+}
+
+function isDone(task) {
+  return task.status === "complete" || task.status === "overridden";
+}
+
+function blocks(prior, task) {
+  if (prior.id === task.id) return false;
+  if (!prior.applies || prior.waived || prior.optional || !prior.required) return false;
+  if (isDone(prior)) return false;
+  if (task.parallel && prior.parallel && prior.parallel === task.parallel) return false;
+  if (task.skip_dispo && prior.stage === "dispo") return false;
+  return prior.sort < task.sort;
+}
+
+export function isLocked(task, tasks) {
+  if (!task.applies || task.waived || isDone(task)) return false;
+  if (task.unlock_with) {
+    const anchor = tasks.find((item) => item.template_key === task.unlock_with);
+    if (!anchor || !anchor.applies) return false;
+    return isLocked(anchor, tasks);
+  }
+  return tasks.some((prior) => blocks(prior, task));
+}
+
+export function photoFiles(files) {
+  return files.filter((file) => !file.placeholder && file.doc_type === "Photos");
+}
+
+function filesForGate(task, files) {
+  const docType = task.config?.file?.docType || task.doc_type;
+  return files.filter((file) => {
+    if (file.placeholder) return false;
+    if (file.task_id === task.id) return true;
+    return docType && file.doc_type === docType;
+  });
+}
+
+export function evaluateTask(task, files) {
+  if (task.gate === "photos_received") {
+    const photos = photoFiles(files);
+    if (photos.length) return { satisfied: true, missing: [], auto: true };
+    return {
+      satisfied: false,
+      missing: [{ severity: "red", message: "Photos have not been uploaded on the ACQ photos step." }],
+      auto: false,
+    };
+  }
+  const values = parseJson(task.gate_json, {});
+  return evaluateForm(task.config || {}, values, filesForGate(task, files));
+}
+
+function annotate(tasks, deal) {
+  for (const task of tasks) {
+    task.config = typeof task.config === "string" ? parseJson(task.config, {}) : task.config || {};
+    task.applies = applies(task, deal);
+    task.waived = isWaived(task, deal);
+    task.required = !!task.required;
+    task.optional = !!task.optional;
+  }
+  for (const task of tasks) task.locked = isLocked(task, tasks);
+  return tasks;
+}
+
+function requiredActive(tasks) {
+  return tasks.filter((task) => task.applies && !task.waived && task.required && !task.optional);
+}
+
+function frontierOf(tasks) {
+  return requiredActive(tasks).filter((task) => !isDone(task) && !task.locked);
+}
+
+function lockReason(task, tasks) {
+  if (task.template_key === "dispo.marketing") {
+    const access = tasks.find((item) => item.template_key === "dispo.access");
+    const photos = tasks.find((item) => item.template_key === "dispo.photos");
+    const waiting = [];
+    if (access && !isDone(access)) waiting.push("access");
+    if (photos && !isDone(photos)) waiting.push("photos");
+    if (waiting.length) return `Waiting on ${waiting.join(" and ")}.`;
+  }
+  const blocker = tasks.find((prior) => blocks(prior, task));
+  return blocker ? `Waiting on ${blocker.title}.` : "";
+}
+
+function stageDone(tasks, stage) {
+  const list = requiredActive(tasks).filter((task) => task.stage === stage);
+  return list.length > 0 && list.every(isDone);
+}
+
+function introDone(tasks) {
+  const list = requiredActive(tasks).filter((task) => task.stage === "tc" && task.sort <= 420);
+  return list.length > 0 && list.every(isDone);
+}
+
+export function ensureTemplate() {
+  const db = getDb();
+  const count = db.prepare("SELECT COUNT(*) AS n FROM template_tasks").get().n;
+  if (count) return;
+  const insert = db.prepare(`
+    INSERT INTO template_tasks (
+      template_key, stage, phase, sort, title, instructions, gate, config, required, optional,
+      branch, parallel, skip_dispo, unlock_with, category, doc_type
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const task of DEFAULT_TEMPLATE) {
+    insert.run(
+      task.key, task.stage, task.phase, task.sort, task.title, task.instructions, task.gate,
+      JSON.stringify(task.config || {}), task.required ? 1 : 0, task.optional ? 1 : 0,
+      task.branch, task.parallel, task.skipDispo ? 1 : 0, task.unlockWith, task.category, task.docType,
+    );
+  }
+}
+
+export function templateRows() {
+  ensureTemplate();
+  return getDb().prepare("SELECT * FROM template_tasks ORDER BY sort, id").all();
+}
+
+function assigneeForStage(deal, stage) {
+  if (stage === "acq") return deal.acq_user_id;
+  if (stage === "tc") return deal.tc_user_id;
+  if (stage === "dispo") return deal.dispo_user_id;
+  return null;
+}
+
+function insertTaskFromTemplate(deal, template) {
+  const db = getDb();
+  const token = crypto.randomBytes(9).toString("hex");
+  const info = db.prepare(`
+    INSERT INTO tasks (
+      deal_id, template_key, token, stage, phase, sort, title, instructions, gate, config, gate_json,
+      status, required, optional, branch, parallel, skip_dispo, unlock_with, category, doc_type, assignee_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    deal.id, template.template_key, token, template.stage, template.phase, template.sort, template.title,
+    template.instructions, template.gate, template.config, template.required ? 1 : 0, template.optional ? 1 : 0,
+    template.branch, template.parallel, template.skip_dispo ? 1 : 0, template.unlock_with, template.category,
+    template.doc_type, assigneeForStage(deal, template.stage),
+  );
+  return Number(info.lastInsertRowid);
+}
+
+export function materializeStage(deal, stage) {
+  const existing = new Set(loadTasks(deal.id).map((task) => task.template_key));
+  let added = 0;
+  for (const template of templateRows()) {
+    if (template.stage !== stage || existing.has(template.template_key)) continue;
+    if (!applies(template, deal)) continue;
+    insertTaskFromTemplate(deal, template);
+    added += 1;
+  }
+  return added;
+}
+
+function syncOpened(deal, tasks) {
+  const opened = new Set(String(deal.opened_stages || "acq").split(",").filter(Boolean));
+  let added = 0;
+  for (const stage of opened) {
+    for (const template of templateRows()) {
+      if (template.stage !== stage) continue;
+      if (tasks.some((task) => task.template_key === template.template_key)) continue;
+      if (!applies(template, deal)) continue;
+      insertTaskFromTemplate(deal, template);
+      added += 1;
+    }
+  }
+  return added;
+}
+
+function logActivity(dealId, actorId, kind, message, at = nowIso()) {
+  getDb().prepare(
+    "INSERT INTO activity (deal_id, actor_id, kind, message, created_at) VALUES (?, ?, ?, ?, ?)",
+  ).run(dealId, actorId || null, kind, message, at);
+}
+
+function notify(userId, dealId, taskId, title, body) {
+  if (!userId) return;
+  getDb().prepare(
+    "INSERT INTO notifications (user_id, deal_id, task_id, title, body, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run(userId, dealId, taskId || null, title, body, nowIso());
+}
+
+export function drivePathFor(street, docType) {
+  return `Property Folders/${street} Property Folder/${street} ${docType}`;
+}
+
+export function displayName(street, docType, originalName) {
+  const ext = path.extname(originalName || "").toLowerCase();
+  const safeExt = /^\.[a-z0-9]{1,5}$/.test(ext) ? ext : ".pdf";
+  return `${street} ${docType}${safeExt}`;
+}
+
+function uniqueDisplayName(dealId, desired) {
+  const db = getDb();
+  const ext = path.extname(desired);
+  const base = desired.slice(0, desired.length - ext.length);
+  let name = desired;
+  let n = 2;
+  while (db.prepare("SELECT id FROM files WHERE deal_id = ? AND display_name = ?").get(dealId, name)) {
+    name = `${base} ${n}${ext}`;
+    n += 1;
+  }
+  return name;
+}
+
+export function saveBufferFile({ deal, task, actor, buffer, originalName, docType, category, placeholder = false, mime }) {
+  const db = getDb();
+  const folder = path.join(dataDir(), "uploads", String(deal.id));
+  fs.mkdirSync(folder, { recursive: true });
+  const stored = `${crypto.randomBytes(8).toString("hex")}${path.extname(originalName || "") || ".pdf"}`;
+  const rel = path.join("uploads", String(deal.id), stored);
+  fs.writeFileSync(path.join(dataDir(), rel), buffer);
+  const type = docType || task?.doc_type || "Document";
+  const cat = category || task?.category || "contract";
+  const display = uniqueDisplayName(deal.id, displayName(deal.street, type, originalName || `${type}.pdf`));
+  const info = db.prepare(`
+    INSERT INTO files (
+      deal_id, task_id, category, doc_type, display_name, stored_name, rel_path, drive_path, mime, size,
+      placeholder, uploaded_by, uploaded_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    deal.id, task?.id || null, cat, type, display, stored, rel, drivePathFor(deal.street, type),
+    mime || "application/pdf", buffer.length, placeholder ? 1 : 0, actor?.id || null, nowIso(),
+  );
+  return db.prepare("SELECT * FROM files WHERE id = ?").get(Number(info.lastInsertRowid));
+}
+
+function placeholderSet(deal, actor) {
+  const docs = [
+    ["Property Profile", "acquisitions"],
+    ["Closing Checklist", "closing"],
+    ["Utility Sheet", "utilities"],
+    ["Expense Sheet", "expenses"],
+    ["ARV", "acquisitions"],
+  ];
+  for (const [docType, category] of docs) {
+    const pdf = buildPdf([
+      "LTD Step-by-Step Process",
+      "LTD Property Group",
+      "",
+      `${deal.street} ${docType}`,
+      `${deal.city}, ${deal.state} ${deal.zip}`,
+      "",
+      "Prepared for the deal file.",
+      "Replace this sheet by submitting the matching task.",
+    ]);
+    saveBufferFile({
+      deal, actor, buffer: pdf, originalName: `${docType}.pdf`, docType, category, placeholder: docType === "ARV",
+    });
+  }
+}
+
+function ensureUtilities(dealId) {
+  const db = getDb();
+  const count = db.prepare("SELECT COUNT(*) AS n FROM utilities WHERE deal_id = ?").get(dealId).n;
+  if (count) return;
+  const insert = db.prepare(
+    "INSERT INTO utilities (deal_id, kind, company, call_date, meters, account_no, turn_on, turn_off) VALUES (?, ?, '', '', '', '', '', '')",
+  );
+  for (const kind of ["water", "electric", "gas"]) insert.run(dealId, kind);
+}
+
+function writeHandoff(deal, tasks, actor) {
+  const lines = [
+    "LTD Step-by-Step Process",
+    "TC handoff packet",
+    "",
+    deal.street,
+    `${deal.city}, ${deal.state} ${deal.zip}`,
+    `Home Buying Specialist: ${deal.hbs_name || "—"}`,
+    `Date UC: ${deal.date_uc || "—"}`,
+    `Purchase price: ${deal.purchase_price ? money(deal.purchase_price) : "—"}`,
+    `Exit: ${deal.exit_strategy || "—"}`,
+    `Deal type: ${deal.deal_type || "—"}`,
+    "",
+  ];
+  for (const key of ["acq.arv", "acq.photos", "acq.openhouse"]) {
+    const task = tasks.find((item) => item.template_key === key);
+    if (!task) continue;
+    const gate = parseJson(task.gate_json, {});
+    lines.push(task.title);
+    if (gate.answer) lines.push(`Answer: ${gate.answer}`);
+    if (gate.datetime) lines.push(`When: ${gate.datetime.replace("T", " ")}`);
+    if (gate.asked) lines.push(`Did you ask? ${gate.asked}`);
+    lines.push("");
+  }
+  lines.push("Signed contract, ARV sheet, photo status, and open house status are filed on this deal.");
+  const pdf = buildPdf(lines);
+  saveBufferFile({
+    deal, actor, buffer: pdf, originalName: "TC Handoff.pdf", docType: "TC Handoff", category: "acquisitions",
+  });
+}
+
+function markComplete(task, gateState, actor, message) {
+  getDb().prepare(`
+    UPDATE tasks SET status = 'complete', gate_json = ?, completed_by = ?, completed_at = ? WHERE id = ?
+  `).run(JSON.stringify(gateState || parseJson(task.gate_json, {})), actor?.id || null, nowIso(), task.id);
+  if (message) logActivity(task.deal_id, actor?.id, "task", message);
+}
+
+function suggestedSection(deal, tasks, flags) {
+  if (deal.date_sold) return "sold";
+  if (deal.fror_status || deal.exit_strategy === "FROR") return "fror";
+  if (deal.mr_status || deal.exit_strategy === "Mutual Release") return "releases";
+  if (deal.date_buy_closing_set && !deal.date_sold) return "scheduled_close";
+  if (deal.date_listed && !deal.date_sold) return "on_market";
+  if (deal.date_rehab_start || deal.date_npc) return "project_mgmt";
+  if (flags.stuck || flags.dispoOpen) return "in_dispo";
+  const photos = tasks.find((task) => task.template_key === "acq.photos");
+  const arv = tasks.find((task) => task.template_key === "acq.arv");
+  if (arv && isDone(arv) && photos && !isDone(photos)) return "needs_photos";
+  if (photos && isDone(photos) && parseJson(photos.gate_json, {}).answer === "yes") return "photos_scheduled";
+  if (photos && isDone(photos)) return "needs_photos";
+  return "new_contracts";
+}
+
+function summarize(deal, tasks, files) {
+  const required = requiredActive(tasks);
+  const doneCount = required.filter(isDone).length;
+  const percent = required.length ? Math.round((100 * doneCount) / required.length) : 100;
+  const frontier = frontierOf(tasks);
+  const opened = new Set(String(deal.opened_stages || "acq").split(",").filter(Boolean));
+  const access = tasks.find((task) => task.template_key === "dispo.access");
+  const photos = tasks.find((task) => task.template_key === "dispo.photos");
+  const dispoOpen = opened.has("dispo");
+  const accessOk = access && isDone(access);
+  const photosOk = (photos && isDone(photos)) || photoFiles(files).length > 0;
+  const stuck = dispoOpen && (!accessOk || !photosOk);
+  const dispoFrontier = frontier.filter((task) => task.stage === "dispo");
+  const headline = stuck && dispoFrontier.length ? dispoFrontier : frontier;
+  const missing = [];
+  for (const task of headline) {
+    const evaluation = evaluateTask(task, files);
+    for (const item of evaluation.missing) missing.push({ ...item, taskId: task.id, title: task.title });
+  }
+  const today = todayISO();
+  const overdue = [];
+  if (deal.contract_exp && deal.contract_exp < today && !deal.date_sold && !isFallout(deal)) {
+    overdue.push({ label: "Contract exp.", date: deal.contract_exp });
+  }
+  if (deal.sale_contract_exp && deal.sale_contract_exp < today && !deal.date_sold) {
+    overdue.push({ label: "Sale contract exp.", date: deal.sale_contract_exp });
+  }
+  let appStage = "acq";
+  if (!frontier.length && required.length && required.every(isDone)) appStage = "closed";
+  else if (headline[0]) appStage = headline[0].stage;
+  else if (frontier[0]) appStage = frontier[0].stage;
+  const severity = missing.some((item) => item.severity === "red") ? "red" : missing.length ? "amber" : "";
+  return {
+    percent,
+    missing,
+    missingCount: missing.length,
+    missingSeverity: severity,
+    stuck,
+    overdue,
+    appStage,
+    frontier,
+    dispoOpen,
+    nextAction: headline.map((task) => task.title).join(" · "),
+  };
+}
+
+export function recompute(dealId, actor = null) {
+  const db = getDb();
+  for (let guard = 0; guard < 6; guard += 1) {
+    const deal = loadDeal(dealId);
+    let tasks = annotate(loadTasks(dealId), deal);
+    const files = loadFiles(dealId);
+    const opened = new Set(String(deal.opened_stages || "acq").split(",").filter(Boolean));
+
+    const photoTask = tasks.find((task) => task.gate === "photos_received" && task.applies && !task.waived);
+    if (photoTask && !isDone(photoTask) && !photoTask.locked && photoFiles(files).length) {
+      markComplete(photoTask, { answer: "yes", auto: true }, actor, `${deal.street}: photos received turned Yes because the ACQ photos are on the file.`);
+      continue;
+    }
+
+    if (stageDone(tasks, "acq") && !opened.has("tc")) {
+      opened.add("tc");
+      db.prepare("UPDATE deals SET opened_stages = ? WHERE id = ?").run([...opened].join(","), dealId);
+      const fresh = loadDeal(dealId);
+      materializeStage(fresh, "tc");
+      writeHandoff(fresh, tasks, actor);
+      logActivity(dealId, actor?.id, "handoff", `${fresh.street} moved from ACQ to TC. The handoff packet is in the deal file.`);
+      const tcTask = db.prepare("SELECT id FROM tasks WHERE deal_id = ? AND stage = 'tc' ORDER BY sort LIMIT 1").get(dealId);
+      notify(
+        fresh.tc_user_id,
+        dealId,
+        tcTask?.id,
+        `${fresh.street} is in TC`,
+        "ACQ is complete. The file is assigned to you. Notifications stay in the app.",
+      );
+      continue;
+    }
+
+    if (introDone(tasks) && !opened.has("dispo")) {
+      opened.add("dispo");
+      db.prepare("UPDATE deals SET opened_stages = ? WHERE id = ?").run([...opened].join(","), dealId);
+      const fresh = loadDeal(dealId);
+      materializeStage(fresh, "dispo");
+      logActivity(dealId, actor?.id, "handoff", `${fresh.street} is in Dispo. Access, photos, and marketing are on the file.`);
+      notify(
+        fresh.dispo_user_id,
+        dealId,
+        null,
+        `${fresh.street} is in Dispo`,
+        "Intro to Dispo is done. Access and photos are the next gates. Notifications stay in the app.",
+      );
+      continue;
+    }
+
+    if (syncOpened(deal, tasks)) continue;
+
+    const marketing = tasks.find((task) => task.template_key === "dispo.marketing");
+    if (marketing && !marketing.locked && !isDone(marketing) && !deal.marketing_notified) {
+      db.prepare("UPDATE deals SET marketing_notified = 1 WHERE id = ?").run(dealId);
+      const owner = deal.dispo_user_id;
+      notify(
+        owner,
+        dealId,
+        marketing.id,
+        `${deal.street} is ready to market`,
+        "Access and photos are both confirmed. This stayed in the app — nothing was emailed.",
+      );
+      logActivity(dealId, actor?.id, "notify", `${deal.street} is ready to market. ${DISPO_LABEL[deal.dispo_code] || "Dispo"} was notified in the app.`);
+      continue;
+    }
+
+    const summary = summarize(deal, tasks, files);
+    let section = deal.section;
+    if (deal.section_mode !== "manual") section = suggestedSection(deal, tasks, summary);
+    db.prepare(`
+      UPDATE deals SET
+        app_stage = ?, percent = ?, missing_count = ?, missing_severity = ?, stuck = ?,
+        next_action = ?, overdue_count = ?, section = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      summary.appStage, summary.percent, summary.missingCount, summary.missingSeverity, summary.stuck ? 1 : 0,
+      summary.nextAction, summary.overdue.length, section, nowIso(), dealId,
+    );
+    return summary;
+  }
+  return summarize(loadDeal(dealId), annotate(loadTasks(dealId), loadDeal(dealId)), loadFiles(dealId));
+}
+
+function money(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(value));
+}
+
+function presentFile(file) {
+  return {
+    id: file.id,
+    taskId: file.task_id,
+    category: file.category,
+    docType: file.doc_type,
+    name: file.display_name,
+    drivePath: file.drive_path,
+    mime: file.mime,
+    size: file.size,
+    placeholder: !!file.placeholder,
+    uploadedAt: file.uploaded_at,
+    url: `/api/files/${file.id}`,
+  };
+}
+
+function presentTask(task, tasks, files, users) {
+  const values = parseJson(task.gate_json, {});
+  const evaluation = evaluateTask(task, files);
+  const assignee = users.find((user) => user.id === task.assignee_id);
+  let ui = "locked";
+  if (!task.applies) ui = "hidden";
+  else if (task.waived) ui = "waived";
+  else if (task.status === "overridden") ui = "overridden";
+  else if (task.status === "complete") ui = task.gate === "photos_received" && values.auto ? "auto" : "complete";
+  else if (task.optional) ui = task.locked ? "locked" : "optional";
+  else if (!task.locked && evaluation.satisfied) ui = "ready";
+  else if (!task.locked) ui = "missing";
+  const relevant = filesForGate(task, files).concat(
+    files.filter((file) => file.task_id === task.id && file.placeholder),
+  );
+  const seen = new Set();
+  const taskFiles = [];
+  for (const file of relevant) {
+    if (seen.has(file.id)) continue;
+    seen.add(file.id);
+    taskFiles.push(presentFile(file));
+  }
+  return {
+    id: task.id,
+    key: task.template_key,
+    token: task.token,
+    href: `/#/t/${task.token}`,
+    stage: task.stage,
+    phase: task.phase,
+    sort: task.sort,
+    title: task.title,
+    instructions: task.instructions,
+    gate: task.gate,
+    required: task.required,
+    optional: !!task.optional,
+    branch: task.branch,
+    status: task.status,
+    ui,
+    applies: task.applies,
+    waived: task.waived,
+    locked: task.locked && ui === "locked",
+    lockReason: ui === "locked" ? lockReason(task, tasks) : "",
+    missing: ui === "missing" || ui === "ready" ? evaluation.missing : [],
+    satisfied: evaluation.satisfied,
+    auto: !!values.auto,
+    fields: task.gate === "photos_received" ? [] : decorateFields(task.config || {}, values),
+    file: task.config?.file ? { ...task.config.file, files: taskFiles.filter((file) => !file.placeholder) } : null,
+    files: taskFiles,
+    assigneeId: task.assignee_id,
+    assigneeName: assignee?.name || "",
+    overrideNote: task.override_note || "",
+    completedAt: task.completed_at,
+  };
+}
+
+export function presentDeal(dealId) {
+  const db = getDb();
+  const deal = loadDeal(dealId);
+  const tasks = annotate(loadTasks(dealId), deal);
+  const files = loadFiles(dealId);
+  const users = db.prepare("SELECT * FROM users").all();
+  const summary = summarize(deal, tasks, files);
+  const opened = new Set(String(deal.opened_stages || "acq").split(",").filter(Boolean));
+  const upcoming = templateRows()
+    .filter((template) => !opened.has(template.stage) && applies(template, deal) && template.required && !template.optional)
+    .map((template) => ({
+      key: template.template_key,
+      stage: template.stage,
+      phase: template.phase,
+      title: template.title,
+      sort: template.sort,
+    }));
+  const stages = STAGES.map((stage) => {
+    const list = requiredActive(tasks).filter((task) => task.stage === stage.key);
+    let state = "upcoming";
+    if (!list.length) state = "upcoming";
+    else if (list.every(isDone)) state = "done";
+    else if (list.every((task) => task.locked && !isDone(task))) state = "upcoming";
+    else state = "current";
+    return { ...stage, state };
+  });
+  const extras = parseJson(deal.extras, {});
+  const profit = deal.sold_price != null && deal.all_in_cost != null ? deal.sold_price - deal.all_in_cost - 3000 : null;
+  const utilities = db.prepare("SELECT * FROM utilities WHERE deal_id = ? ORDER BY id").all(dealId).map((row) => ({
+    id: row.id,
+    kind: row.kind,
+    company: row.company,
+    callDate: row.call_date,
+    meters: row.meters,
+    accountNo: row.account_no,
+    turnOn: row.turn_on,
+    turnOff: row.turn_off,
+    suggestedTurnOn: deal.date_bought || "",
+    suggestedTurnOff: deal.date_sold ? addBusinessDays(deal.date_sold, 2) : "",
+  }));
+  const expenses = db.prepare("SELECT * FROM expenses WHERE deal_id = ? ORDER BY id").all(dealId).map((row) => ({
+    id: row.id,
+    label: row.label,
+    amount: row.amount_cents / 100,
+    date: row.incurred_on,
+    note: row.note,
+  }));
+  const contacts = db.prepare("SELECT * FROM contacts WHERE deal_id = ? ORDER BY id").all(dealId);
+  const activity = db.prepare(`
+    SELECT activity.*, users.name AS actor_name
+    FROM activity LEFT JOIN users ON users.id = activity.actor_id
+    WHERE activity.deal_id = ? ORDER BY activity.id DESC LIMIT 80
+  `).all(dealId).map((row) => ({
+    id: row.id,
+    kind: row.kind,
+    message: row.message,
+    actor: row.actor_name || "LTD",
+    at: row.created_at,
+  }));
+  const profile = {
+    street: deal.street,
+    city: deal.city,
+    state: deal.state,
+    county: deal.county,
+    zip: deal.zip,
+    sheetStage: deal.sheet_stage || "",
+    section: deal.section,
+    dealType: deal.deal_type,
+    exitStrategy: deal.exit_strategy,
+    referralName: deal.referral_name || "",
+    leadCreated: deal.lead_created || "",
+    dateUc: deal.date_uc || "",
+    contractExp: deal.contract_exp || "",
+    leadSource: deal.lead_source || "",
+    leadQualifier: deal.lead_qualifier || "",
+    hbsName: deal.hbs_name || "",
+    purchasePrice: deal.purchase_price,
+    arvLink: deal.arv_link || "",
+    photosLink: deal.photos_link || "",
+    acqIntroEmail: deal.acq_intro_email || "",
+    tcName: deal.tc_name || "",
+    dispoCode: deal.dispo_code || "",
+    saleContractDate: deal.sale_contract_date || "",
+    saleContractExp: deal.sale_contract_exp || "",
+    listPrice: deal.list_price,
+    dateListed: deal.date_listed || "",
+    dateOfAccess: deal.date_of_access || "",
+    accessDetails: deal.access_details || "",
+    offersCount: deal.offers_count,
+    highestOffer: deal.highest_offer,
+    walkthroughs: deal.walkthroughs,
+    buyerFeedback: deal.buyer_feedback || "",
+    dispoNotes: deal.dispo_notes || "",
+    actionSteps: deal.action_steps || "",
+    soldPrice: deal.sold_price,
+    allInCost: deal.all_in_cost,
+    payoff: deal.payoff,
+    cashAtClosing: deal.cash_at_closing,
+    dateBuyClosingSet: deal.date_buy_closing_set || "",
+    dateBought: deal.date_bought || "",
+    dateSold: deal.date_sold || "",
+    dateReleased: deal.date_released || "",
+    commissionSheetLink: deal.commission_sheet_link || "",
+    dateNpc: deal.date_npc || "",
+    dateRehabStart: deal.date_rehab_start || "",
+    mrStatus: deal.mr_status || "",
+    mrReason: deal.mr_reason || "",
+    frorStatus: deal.fror_status || "",
+    hasTenant: deal.has_tenant ? "1" : "0",
+    tenantPaying: deal.tenant_paying === null || deal.tenant_paying === undefined ? "" : String(deal.tenant_paying),
+    closingRescheduled: deal.closing_rescheduled ? "1" : "0",
+    ...extras,
+  };
+  return {
+    id: deal.id,
+    profile,
+    sectionLabel: sectionLabel(deal.section),
+    sectionMode: deal.section_mode,
+    appStage: deal.app_stage,
+    percent: deal.percent,
+    missingCount: deal.missing_count,
+    missing: summary.missing,
+    missingSeverity: deal.missing_severity,
+    stuck: !!deal.stuck,
+    nextAction: deal.next_action,
+    overdue: summary.overdue,
+    profit,
+    durations: {
+      leadToUc: daysBetween(deal.lead_created, deal.date_uc),
+      ucToBought: daysBetween(deal.date_uc, deal.date_bought),
+      listedToSold: daysBetween(deal.date_listed, deal.date_sold),
+    },
+    owners: {
+      acq: users.find((user) => user.id === deal.acq_user_id)?.name || deal.hbs_name || "Unassigned",
+      tc: users.find((user) => user.id === deal.tc_user_id)?.name || deal.tc_name || "Unassigned",
+      dispo: users.find((user) => user.id === deal.dispo_user_id)?.name || DISPO_LABEL[deal.dispo_code] || "Unassigned",
+    },
+    drive: {
+      writesEnabled: false,
+      parentName: "Property Folders",
+      folderName: `${deal.street} Property Folder`,
+      path: `Property Folders/${deal.street} Property Folder`,
+    },
+    stages,
+    tasks: tasks.filter((task) => task.applies).map((task) => presentTask(task, tasks, files, users)),
+    upcoming,
+    files: files.map(presentFile),
+    utilities,
+    expenses,
+    expenseTotal: expenses.reduce((sum, row) => sum + row.amount, 0),
+    contacts,
+    activity,
+  };
+}
+
+export function listDeals() {
+  const rows = getDb().prepare("SELECT * FROM deals ORDER BY stuck DESC, overdue_count DESC, missing_count DESC, street").all();
+  return rows.map((deal) => ({
+    id: deal.id,
+    street: deal.street,
+    city: deal.city,
+    state: deal.state,
+    zip: deal.zip,
+    section: deal.section,
+    sectionLabel: sectionLabel(deal.section),
+    appStage: deal.app_stage,
+    percent: deal.percent,
+    missingCount: deal.missing_count,
+    missingSeverity: deal.missing_severity,
+    stuck: !!deal.stuck,
+    nextAction: deal.next_action,
+    overdueCount: deal.overdue_count,
+    contractExp: deal.contract_exp,
+    dealType: deal.deal_type,
+    exitStrategy: deal.exit_strategy,
+    hbsName: deal.hbs_name,
+    tcName: deal.tc_name,
+    dispoCode: deal.dispo_code,
+    owner: deal.app_stage === "acq" ? deal.hbs_name : deal.app_stage === "dispo" ? (DISPO_LABEL[deal.dispo_code] || deal.dispo_code) : (deal.tc_name || deal.hbs_name),
+    purchasePrice: deal.purchase_price,
+    updatedAt: deal.updated_at,
+  }));
+}
+
+const NUMBER_KEYS = new Set([
+  "purchasePrice", "listPrice", "offersCount", "highestOffer", "walkthroughs", "soldPrice", "allInCost", "payoff", "cashAtClosing",
+]);
+
+function intOrNull(value) {
+  if (value === "" || value === null || value === undefined) return null;
+  const number = Number(String(value).replace(/[$,]/g, ""));
+  if (Number.isNaN(number)) return null;
+  return Math.round(number);
+}
+
+export function createDeal(input, file, actor) {
+  const street = String(input.street || "").trim();
+  const zip = String(input.zip || "").trim();
+  if (!street || !zip) throw httpError(400, "Street address and zip are required.");
+  if (!input.hbsName) throw httpError(400, "Choose the Home Buying Specialist.");
+  if (!input.dateUc) throw httpError(400, "Date UC is the intake date.");
+  if (!file) throw httpError(400, "Upload the signed purchase agreement PDF.");
+  const key = normKey(street, zip);
+  const db = getDb();
+  if (db.prepare("SELECT id FROM deals WHERE norm_key = ?").get(key)) {
+    throw httpError(409, "A deal with this street and zip is already on the board.");
+  }
+  const assigned = assigneesFor({ hbsName: input.hbsName, tcName: input.tcName, dispoCode: input.dispoCode });
+  const info = db.prepare(`
+    INSERT INTO deals (
+      street, city, state, county, zip, norm_key, sheet_stage, section, section_mode, deal_type, exit_strategy,
+      lead_created, date_uc, contract_exp, lead_source, lead_qualifier, hbs_name, acq_user_id, purchase_price,
+      tc_name, tc_user_id, dispo_code, dispo_user_id, opened_stages, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'new_contracts', 'auto', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'acq', ?, ?)
+  `).run(
+    street,
+    input.city || "Fort Wayne",
+    input.state || "IN",
+    input.county || "Allen",
+    zip,
+    key,
+    input.sheetStage || "nc",
+    input.dealType || "Cash",
+    input.exitStrategy || "TBD",
+    input.leadCreated || input.dateUc,
+    input.dateUc,
+    input.contractExp || null,
+    input.leadSource || "",
+    input.leadQualifier || "",
+    input.hbsName,
+    assigned.acqUserId,
+    intOrNull(input.purchasePrice),
+    input.tcName || "",
+    assigned.tcUserId,
+    input.dispoCode || "",
+    assigned.dispoUserId,
+    nowIso(),
+    nowIso(),
+  );
+  const deal = loadDeal(Number(info.lastInsertRowid));
+  materializeStage(deal, "acq");
+  ensureUtilities(deal.id);
+  saveBufferFile({
+    deal,
+    actor,
+    buffer: file.buffer,
+    originalName: file.originalname || "PA.pdf",
+    docType: "PA",
+    category: "contract",
+    mime: file.mimetype,
+  });
+  placeholderSet(deal, actor);
+  if (input.sellerName) {
+    db.prepare("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Seller', ?, ?, '', '')")
+      .run(deal.id, input.sellerName, input.sellerPhone || "");
+  }
+  logActivity(deal.id, actor?.id, "intake", `${actor?.name || "LTD"} opened ${street} from the contract-signed intake. Routed to ${input.hbsName}.`);
+  notify(assigned.acqUserId, deal.id, null, `${street} is yours`, "Contract signed. The ARV sheet is the first step. This notice stays in the app.");
+  recompute(deal.id, actor);
+  return presentDeal(deal.id);
+}
+
+export function updateDeal(dealId, patch, actor) {
+  const deal = loadDeal(dealId);
+  const db = getDb();
+  const extras = parseJson(deal.extras, {});
+  const assignments = { ...deal };
+  let sectionMode = deal.section_mode;
+  for (const [key, value] of Object.entries(patch || {})) {
+    if (key === "section") sectionMode = "manual";
+    if (COLUMN_MAP[key]) {
+      const column = COLUMN_MAP[key];
+      let stored = value;
+      if (NUMBER_KEYS.has(key)) stored = intOrNull(value);
+      if (key === "hasTenant" || key === "closingRescheduled") stored = value === "1" || value === 1 || value === true ? 1 : 0;
+      if (key === "tenantPaying") stored = value === "" || value === null ? null : value === "1" || value === 1 ? 1 : 0;
+      assignments[column] = stored;
+    } else if (/^[a-zA-Z][a-zA-Z0-9]{0,40}$/.test(key)) {
+      extras[key] = value;
+    }
+  }
+  const assigned = assigneesFor(assignments);
+  db.prepare(`
+    UPDATE deals SET
+      street=@street, city=@city, state=@state, county=@county, zip=@zip, norm_key=@norm_key,
+      sheet_stage=@sheet_stage, section=@section, section_mode=@section_mode, deal_type=@deal_type,
+      exit_strategy=@exit_strategy, lead_created=@lead_created, date_uc=@date_uc, contract_exp=@contract_exp,
+      lead_source=@lead_source, lead_qualifier=@lead_qualifier, hbs_name=@hbs_name, acq_user_id=@acq_user_id,
+      purchase_price=@purchase_price, tc_name=@tc_name, tc_user_id=@tc_user_id, dispo_code=@dispo_code,
+      dispo_user_id=@dispo_user_id, sale_contract_date=@sale_contract_date, sale_contract_exp=@sale_contract_exp,
+      list_price=@list_price, date_listed=@date_listed, date_of_access=@date_of_access, access_details=@access_details,
+      offers_count=@offers_count, highest_offer=@highest_offer, walkthroughs=@walkthroughs, buyer_feedback=@buyer_feedback,
+      dispo_notes=@dispo_notes, action_steps=@action_steps, sold_price=@sold_price, all_in_cost=@all_in_cost,
+      payoff=@payoff, cash_at_closing=@cash_at_closing, date_buy_closing_set=@date_buy_closing_set,
+      date_bought=@date_bought, date_sold=@date_sold, date_released=@date_released,
+      commission_sheet_link=@commission_sheet_link, date_npc=@date_npc, date_rehab_start=@date_rehab_start,
+      referral_name=@referral_name, arv_link=@arv_link, photos_link=@photos_link, acq_intro_email=@acq_intro_email,
+      mr_status=@mr_status, mr_reason=@mr_reason, fror_status=@fror_status, has_tenant=@has_tenant,
+      tenant_paying=@tenant_paying, closing_rescheduled=@closing_rescheduled, extras=@extras, updated_at=@updated_at
+    WHERE id=@id
+  `).run({
+    street: assignments.street,
+    city: assignments.city,
+    state: assignments.state,
+    county: assignments.county,
+    zip: assignments.zip,
+    norm_key: normKey(assignments.street, assignments.zip),
+    sheet_stage: assignments.sheet_stage,
+    section: assignments.section,
+    section_mode: sectionMode,
+    deal_type: assignments.deal_type,
+    exit_strategy: assignments.exit_strategy,
+    lead_created: assignments.lead_created,
+    date_uc: assignments.date_uc,
+    contract_exp: assignments.contract_exp,
+    lead_source: assignments.lead_source,
+    lead_qualifier: assignments.lead_qualifier,
+    hbs_name: assignments.hbs_name,
+    acq_user_id: assigned.acqUserId,
+    purchase_price: assignments.purchase_price,
+    tc_name: assignments.tc_name,
+    tc_user_id: assigned.tcUserId,
+    dispo_code: assignments.dispo_code,
+    dispo_user_id: assigned.dispoUserId,
+    sale_contract_date: assignments.sale_contract_date,
+    sale_contract_exp: assignments.sale_contract_exp,
+    list_price: assignments.list_price,
+    date_listed: assignments.date_listed,
+    date_of_access: assignments.date_of_access,
+    access_details: assignments.access_details,
+    offers_count: assignments.offers_count,
+    highest_offer: assignments.highest_offer,
+    walkthroughs: assignments.walkthroughs,
+    buyer_feedback: assignments.buyer_feedback,
+    dispo_notes: assignments.dispo_notes,
+    action_steps: assignments.action_steps,
+    sold_price: assignments.sold_price,
+    all_in_cost: assignments.all_in_cost,
+    payoff: assignments.payoff,
+    cash_at_closing: assignments.cash_at_closing,
+    date_buy_closing_set: assignments.date_buy_closing_set,
+    date_bought: assignments.date_bought,
+    date_sold: assignments.date_sold,
+    date_released: assignments.date_released,
+    commission_sheet_link: assignments.commission_sheet_link,
+    date_npc: assignments.date_npc,
+    date_rehab_start: assignments.date_rehab_start,
+    referral_name: assignments.referral_name,
+    arv_link: assignments.arv_link,
+    photos_link: assignments.photos_link,
+    acq_intro_email: assignments.acq_intro_email,
+    mr_status: assignments.mr_status,
+    mr_reason: assignments.mr_reason,
+    fror_status: assignments.fror_status,
+    has_tenant: assignments.has_tenant,
+    tenant_paying: assignments.tenant_paying,
+    closing_rescheduled: assignments.closing_rescheduled,
+    extras: JSON.stringify(extras),
+    updated_at: nowIso(),
+    id: dealId,
+  });
+  const fresh = loadDeal(dealId);
+  db.prepare("UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND stage = 'acq' AND status = 'open'").run(fresh.acq_user_id, dealId);
+  db.prepare("UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND stage = 'tc' AND status = 'open'").run(fresh.tc_user_id, dealId);
+  db.prepare("UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND stage = 'dispo' AND status = 'open'").run(fresh.dispo_user_id, dealId);
+  logActivity(dealId, actor?.id, "profile", `${actor?.name || "LTD"} updated the deal profile.`);
+  recompute(dealId, actor);
+  return presentDeal(dealId);
+}
+
+export function submitTask(dealId, taskId, actor, values, uploads) {
+  const db = getDb();
+  let deal = loadDeal(dealId);
+  let tasks = annotate(loadTasks(dealId), deal);
+  const task = tasks.find((item) => item.id === Number(taskId));
+  if (!task || !task.applies) throw httpError(404, "Task not found on this deal.");
+  if (task.waived) throw httpError(409, "This step is waived because the file is in fallout.");
+  if (isLocked(task, tasks)) throw httpError(409, lockReason(task, tasks) || "This step is still locked.");
+  const filed = [];
+  for (const upload of uploads || []) {
+    const docType = task.config?.file?.docType || task.doc_type || "Document";
+    const category = task.config?.file?.category || task.category || "contract";
+    const saved = saveBufferFile({
+      deal, task, actor, buffer: upload.buffer, originalName: upload.originalname, docType, category, mime: upload.mimetype,
+    });
+    filed.push(saved.display_name);
+  }
+  const gateState = { ...parseJson(task.gate_json, {}), ...values };
+  if (values.checks && typeof values.checks === "object") gateState.checks = values.checks;
+  db.prepare("UPDATE tasks SET gate_json = ? WHERE id = ?").run(JSON.stringify(gateState), task.id);
+  deal = loadDeal(dealId);
+  const freshTask = { ...task, gate_json: JSON.stringify(gateState) };
+  const evaluation = evaluateTask(freshTask, loadFiles(dealId));
+  if (!evaluation.satisfied) {
+    recompute(dealId, actor);
+    return { ok: false, missing: evaluation.missing, filed, deal: presentDeal(dealId) };
+  }
+  markComplete(freshTask, gateState, actor, null);
+  if (task.template_key === "dispo.access") {
+    const tenant = gateState.method === "Tenant occupied" ? 1 : deal.has_tenant;
+    db.prepare("UPDATE deals SET access_details = ?, date_of_access = COALESCE(NULLIF(date_of_access, ''), ?), has_tenant = ? WHERE id = ?")
+      .run(`${gateState.method || ""}${gateState.details ? ` — ${gateState.details}` : ""}`, todayISO(), tenant, dealId);
+  }
+  if (task.template_key === "dispo.marketing" && gateState.date) {
+    db.prepare("UPDATE deals SET date_listed = COALESCE(NULLIF(date_listed, ''), ?) WHERE id = ?").run(gateState.date, dealId);
+  }
+  if (task.template_key === "fallout.mr") {
+    db.prepare("UPDATE deals SET mr_status = ?, mr_reason = ?, section = 'releases', section_mode = 'manual' WHERE id = ?")
+      .run(gateState.status || deal.mr_status, gateState.reason || deal.mr_reason, dealId);
+  }
+  if (task.template_key === "fallout.fror") {
+    db.prepare("UPDATE deals SET fror_status = ?, section = 'fror', section_mode = 'manual' WHERE id = ?")
+      .run(gateState.status || "", dealId);
+  }
+  const fileNote = filed.length ? ` Filed ${filed.join(", ")}.` : "";
+  logActivity(dealId, actor?.id, "submit", `${actor?.name || "LTD"} submitted ${task.title}.${fileNote}`);
+  recompute(dealId, actor);
+  const after = presentDeal(dealId);
+  const next = (after.tasks || []).find((item) => item.ui === "missing" || item.ui === "ready");
+  return {
+    ok: true,
+    filed,
+    missingCount: after.missingCount,
+    next: next ? { title: next.title, href: next.href, token: next.token } : null,
+    deal: after,
+  };
+}
+
+export function overrideTask(dealId, taskId, actor, note) {
+  if (actor?.role !== "manager") throw httpError(403, "A manager note is required to override a gate.");
+  if (!String(note || "").trim()) throw httpError(400, "Add an audit note for the override.");
+  const deal = loadDeal(dealId);
+  const tasks = annotate(loadTasks(dealId), deal);
+  const task = tasks.find((item) => item.id === Number(taskId));
+  if (!task) throw httpError(404, "Task not found.");
+  getDb().prepare(`
+    UPDATE tasks SET status = 'overridden', override_note = ?, completed_by = ?, completed_at = ? WHERE id = ?
+  `).run(String(note).trim(), actor.id, nowIso(), task.id);
+  logActivity(dealId, actor.id, "override", `${actor.name} overrode ${task.title}. Note: ${String(note).trim()}`);
+  recompute(dealId, actor);
+  return presentDeal(dealId);
+}
+
+export function addExpense(dealId, input, actor) {
+  const label = String(input.label || "").trim();
+  if (!label) throw httpError(400, "Name the expense.");
+  if (/(earnest|\bemd\b|commission|lender|\bloan\b)/i.test(label)) {
+    throw httpError(400, "The expense sheet leaves out earnest money, commissions, and lender loans.");
+  }
+  const amount = Number(input.amount);
+  if (Number.isNaN(amount)) throw httpError(400, "Enter an amount. Refunds are negative.");
+  getDb().prepare(
+    "INSERT INTO expenses (deal_id, label, amount_cents, incurred_on, note) VALUES (?, ?, ?, ?, ?)",
+  ).run(dealId, label, Math.round(amount * 100), input.date || todayISO(), input.note || "");
+  logActivity(dealId, actor?.id, "expense", `${actor?.name || "LTD"} added ${label} (${amount < 0 ? "refund" : "expense"}).`);
+  return presentDeal(dealId);
+}
+
+export function saveUtilities(dealId, rows, actor) {
+  const db = getDb();
+  ensureUtilities(dealId);
+  const update = db.prepare(`
+    UPDATE utilities SET company = ?, call_date = ?, meters = ?, account_no = ?, turn_on = ?, turn_off = ?
+    WHERE deal_id = ? AND kind = ?
+  `);
+  for (const row of rows || []) {
+    update.run(row.company || "", row.callDate || "", row.meters || "", row.accountNo || "", row.turnOn || "", row.turnOff || "", dealId, row.kind);
+  }
+  logActivity(dealId, actor?.id, "utilities", `${actor?.name || "LTD"} updated utilities.`);
+  return presentDeal(dealId);
+}
+
+export function addContact(dealId, input) {
+  getDb().prepare("INSERT INTO contacts (deal_id, role, name, email, phone, note) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(dealId, input.role || "Contact", input.name || "", input.email || "", input.phone || "", input.note || "");
+  return presentDeal(dealId);
+}
+
+export function myTasks(userId) {
+  const deals = listDeals();
+  const mine = [];
+  const team = [];
+  for (const summary of deals) {
+    const full = presentDeal(summary.id);
+    for (const task of full.tasks) {
+      if (!(task.ui === "missing" || task.ui === "ready")) continue;
+      const row = {
+        dealId: full.id,
+        street: full.profile.street,
+        city: full.profile.city,
+        zip: full.profile.zip,
+        section: full.sectionLabel,
+        task: task.title,
+        href: task.href,
+        token: task.token,
+        assignee: task.assigneeName,
+        severity: task.missing.some((item) => item.severity === "red") ? "red" : "amber",
+        overdue: full.overdue,
+        stuck: full.stuck,
+      };
+      team.push(row);
+      if (task.assigneeId === userId) mine.push(row);
+    }
+  }
+  return { mine, team };
+}
+
+export function taskByToken(token) {
+  const row = getDb().prepare("SELECT * FROM tasks WHERE token = ?").get(token);
+  if (!row) throw httpError(404, "This task link is not on a deal.");
+  const deal = presentDeal(row.deal_id);
+  const task = deal.tasks.find((item) => item.token === token);
+  return {
+    deal: {
+      id: deal.id,
+      street: deal.profile.street,
+      city: deal.profile.city,
+      state: deal.profile.state,
+      zip: deal.profile.zip,
+      exitStrategy: deal.profile.exitStrategy,
+      percent: deal.percent,
+      missingCount: deal.missingCount,
+      nextAction: deal.nextAction,
+    },
+    task,
+  };
+}
+
+export function inboxCsv() {
+  const deals = getDb().prepare("SELECT * FROM deals ORDER BY id").all();
+  const lines = [[
+    "#", "Address", "Stage", "County", "City", "State", "Zip", "Lead created date", "Date UC to Buy",
+    "Contract Exp. Date", "Lead Source", "Lead Qualifier", "Home Buying Specialist", "TC", "Dispo rep",
+    "Exit Strategy / How Sold", "Purchase Price",
+  ]];
+  deals.forEach((deal, index) => {
+    lines.push([
+      index + 1, deal.street, deal.sheet_stage || "", deal.county || "", deal.city || "", deal.state || "",
+      deal.zip || "", deal.lead_created || "", deal.date_uc || "", deal.contract_exp || "", deal.lead_source || "",
+      deal.lead_qualifier || "", deal.hbs_name || "", deal.tc_name || "", deal.dispo_code || "",
+      deal.exit_strategy || "", deal.purchase_price ?? "",
+    ]);
+  });
+  return lines.map((row) => row.map(csvCell).join(",")).join("\n");
+}
+
+function csvCell(value) {
+  const text = String(value ?? "");
+  if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+  return text;
+}
+
+export function externalWritesEnabled() {
+  const row = getDb().prepare("SELECT value FROM settings WHERE key = 'external_writes'").get();
+  return row?.value === "1";
+}
+
+export function setExternalWrites(enabled) {
+  getDb().prepare(`
+    INSERT INTO settings (key, value) VALUES ('external_writes', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `).run(enabled ? "1" : "0");
+}
+
+export function assertNoLiveWrite() {
+  if (!externalWritesEnabled()) {
+    throw httpError(403, "Live Google Sheet and Drive writes are off. Dakota turns this on after review. Nothing was sent.");
+  }
+  throw httpError(409, "The write connector is not configured. Nothing was sent to Google.");
+}
+
+export function settingsView() {
+  return {
+    externalWrites: externalWritesEnabled(),
+    driveParentId: "1hlPEd0k5ZYbSzb0XFAwOufqLJ5JTKPkU",
+    driveParentName: "Property Folders",
+    inboxTab: "New Contracts Inbox",
+  };
+}
+
+export { STAGES, money, logActivity };
