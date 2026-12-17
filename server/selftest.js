@@ -3,13 +3,13 @@ import os from "node:os";
 import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ltd-test-"));
-process.env.LTD_DATA_DIR = dir;
+process.env.LTD_PGLITE_DIR = dir;
 process.env.PORT = "0";
 
 const { start } = await import("./index.js");
 const { buildPdf } = await import("./pdf.js");
 
-const server = start(0);
+const server = await start(0);
 await new Promise((resolve) => server.once("listening", resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 let failed = 0;

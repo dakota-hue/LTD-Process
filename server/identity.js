@@ -1,6 +1,7 @@
 import { getIdentity } from "../cursor/identity.js";
+import { one, run } from "./db.js";
 
-export async function actorFromRequest(req, db) {
+export async function actorFromRequest(req) {
   const identity = await getIdentity(req);
   if (!identity.verified || identity.kind !== "person" || !identity.email) {
     const error = new Error("Sign in to open the deal desk.");
@@ -8,13 +9,14 @@ export async function actorFromRequest(req, db) {
     throw error;
   }
   const email = identity.email.toLowerCase();
-  let user = db.prepare("SELECT * FROM users WHERE lower(email) = ?").get(email);
+  let user = await one("SELECT * FROM users WHERE lower(email) = ?", [email]);
   if (!user) {
     const name = identity.name || email;
-    const info = db.prepare(
+    const info = await run(
       "INSERT INTO users (name, email, role, title, hbs_name) VALUES (?, ?, 'team', 'Team', '')",
-    ).run(name, email);
-    user = db.prepare("SELECT * FROM users WHERE id = ?").get(Number(info.lastInsertRowid));
+      [name, email],
+    );
+    user = await one("SELECT * FROM users WHERE id = ?", [Number(info.lastInsertRowid)]);
   }
   return { ...user, source: "signed-in" };
 }

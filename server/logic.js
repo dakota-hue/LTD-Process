@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
-import { dataDir, getDb } from "./db.js";
+import { FILE_COLUMNS, many, one, run } from "./db.js";
 import {
   COLUMN_MAP,
   DISPO_EMAIL,
@@ -64,15 +63,15 @@ function parseJson(value, fallback) {
   }
 }
 
-export function userByEmail(email) {
+export async function userByEmail(email) {
   if (!email) return null;
-  return getDb().prepare("SELECT * FROM users WHERE lower(email) = ?").get(String(email).toLowerCase()) || null;
+  return await one("SELECT * FROM users WHERE lower(email) = ?", [String(email).toLowerCase()]) || null;
 }
 
-export function assigneesFor(dealLike) {
-  const acq = userByEmail(HBS_EMAIL[dealLike.hbs_name || dealLike.hbsName]);
-  const tc = userByEmail(TC_EMAIL[dealLike.tc_name || dealLike.tcName]);
-  const dispo = userByEmail(DISPO_EMAIL[dealLike.dispo_code || dealLike.dispoCode]);
+export async function assigneesFor(dealLike) {
+  const acq = await userByEmail(HBS_EMAIL[dealLike.hbs_name || dealLike.hbsName]);
+  const tc = await userByEmail(TC_EMAIL[dealLike.tc_name || dealLike.tcName]);
+  const dispo = await userByEmail(DISPO_EMAIL[dealLike.dispo_code || dealLike.dispoCode]);
   return {
     acqUserId: acq?.id || null,
     tcUserId: tc?.id || null,
@@ -80,18 +79,18 @@ export function assigneesFor(dealLike) {
   };
 }
 
-function loadDeal(id) {
-  const deal = getDb().prepare("SELECT * FROM deals WHERE id = ?").get(id);
+async function loadDeal(id) {
+  const deal = await one("SELECT * FROM deals WHERE id = ?", [id]);
   if (!deal) throw httpError(404, "Deal not found.");
   return deal;
 }
 
-function loadTasks(dealId) {
-  return getDb().prepare("SELECT * FROM tasks WHERE deal_id = ? ORDER BY sort, id").all(dealId);
+async function loadTasks(dealId) {
+  return await many("SELECT * FROM tasks WHERE deal_id = ? ORDER BY sort, id", [dealId]);
 }
 
-function loadFiles(dealId) {
-  return getDb().prepare("SELECT * FROM files WHERE deal_id = ? ORDER BY id").all(dealId);
+async function loadFiles(dealId) {
+  return await many(`SELECT ${FILE_COLUMNS} FROM files WHERE deal_id = ? ORDER BY id`, [dealId]);
 }
 
 export function isFallout(deal) {
@@ -219,28 +218,23 @@ function introDone(tasks) {
   return list.length > 0 && list.every(isDone);
 }
 
-export function ensureTemplate() {
-  const db = getDb();
-  const count = db.prepare("SELECT COUNT(*) AS n FROM template_tasks").get().n;
+export async function ensureTemplate() {
+  const count = Number((await one("SELECT COUNT(*)::int AS n FROM template_tasks", [])).n);
   if (count) return;
-  const insert = db.prepare(`
+  const insert = `
     INSERT INTO template_tasks (
       template_key, stage, phase, sort, title, instructions, gate, config, required, optional,
       branch, parallel, skip_dispo, unlock_with, category, doc_type
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  `;
   for (const task of DEFAULT_TEMPLATE) {
-    insert.run(
-      task.key, task.stage, task.phase, task.sort, task.title, task.instructions, task.gate,
-      JSON.stringify(task.config || {}), task.required ? 1 : 0, task.optional ? 1 : 0,
-      task.branch, task.parallel, task.skipDispo ? 1 : 0, task.unlockWith, task.category, task.docType,
-    );
+    await run(insert, [task.key, task.stage, task.phase, task.sort, task.title, task.instructions, task.gate, JSON.stringify(task.config || {}), task.required ? 1 : 0, task.optional ? 1 : 0, task.branch, task.parallel, task.skipDispo ? 1 : 0, task.unlockWith, task.category, task.docType]);
   }
 }
 
-export function templateRows() {
-  ensureTemplate();
-  return getDb().prepare("SELECT * FROM template_tasks ORDER BY sort, id").all();
+export async function templateRows() {
+  await ensureTemplate();
+  return await many("SELECT * FROM template_tasks ORDER BY sort, id", []);
 }
 
 function assigneeForStage(deal, stage) {
@@ -250,61 +244,55 @@ function assigneeForStage(deal, stage) {
   return null;
 }
 
-function insertTaskFromTemplate(deal, template) {
-  const db = getDb();
+async function insertTaskFromTemplate(deal, template) {
   const token = crypto.randomBytes(9).toString("hex");
-  const info = db.prepare(`
+  const info = await run(`
     INSERT INTO tasks (
       deal_id, template_key, token, stage, phase, sort, title, instructions, gate, config, gate_json,
       status, required, optional, branch, parallel, skip_dispo, unlock_with, category, doc_type, assignee_id
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    deal.id, template.template_key, token, template.stage, template.phase, template.sort, template.title,
-    template.instructions, template.gate, template.config, template.required ? 1 : 0, template.optional ? 1 : 0,
-    template.branch, template.parallel, template.skip_dispo ? 1 : 0, template.unlock_with, template.category,
-    template.doc_type, assigneeForStage(deal, template.stage),
-  );
+  `, [deal.id, template.template_key, token, template.stage, template.phase, template.sort, template.title, template.instructions, template.gate, template.config, template.required ? 1 : 0, template.optional ? 1 : 0, template.branch, template.parallel, template.skip_dispo ? 1 : 0, template.unlock_with, template.category, template.doc_type, assigneeForStage(deal, template.stage)]);
   return Number(info.lastInsertRowid);
 }
 
-export function materializeStage(deal, stage) {
-  const existing = new Set(loadTasks(deal.id).map((task) => task.template_key));
+export async function materializeStage(deal, stage) {
+  const existing = new Set((await loadTasks(deal.id)).map((task) => task.template_key));
   let added = 0;
-  for (const template of templateRows()) {
+  for (const template of await templateRows()) {
     if (template.stage !== stage || existing.has(template.template_key)) continue;
     if (!applies(template, deal)) continue;
-    insertTaskFromTemplate(deal, template);
+    await insertTaskFromTemplate(deal, template);
     added += 1;
   }
   return added;
 }
 
-function syncOpened(deal, tasks) {
+async function syncOpened(deal, tasks) {
   const opened = new Set(String(deal.opened_stages || "acq").split(",").filter(Boolean));
   let added = 0;
   for (const stage of opened) {
-    for (const template of templateRows()) {
+    for (const template of await templateRows()) {
       if (template.stage !== stage) continue;
       if (tasks.some((task) => task.template_key === template.template_key)) continue;
       if (!applies(template, deal)) continue;
-      insertTaskFromTemplate(deal, template);
+      await insertTaskFromTemplate(deal, template);
       added += 1;
     }
   }
   return added;
 }
 
-function logActivity(dealId, actorId, kind, message, at = nowIso()) {
-  getDb().prepare(
+async function logActivity(dealId, actorId, kind, message, at = nowIso()) {
+  await run(
     "INSERT INTO activity (deal_id, actor_id, kind, message, created_at) VALUES (?, ?, ?, ?, ?)",
-  ).run(dealId, actorId || null, kind, message, at);
+  [dealId, actorId || null, kind, message, at]);
 }
 
-function notify(userId, dealId, taskId, title, body) {
+async function notify(userId, dealId, taskId, title, body) {
   if (!userId) return;
-  getDb().prepare(
+  await run(
     "INSERT INTO notifications (user_id, deal_id, task_id, title, body, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-  ).run(userId, dealId, taskId || null, title, body, nowIso());
+  [userId, dealId, taskId || null, title, body, nowIso()]);
 }
 
 export function drivePathFor(street, docType) {
@@ -317,42 +305,36 @@ export function displayName(street, docType, originalName) {
   return `${street} ${docType}${safeExt}`;
 }
 
-function uniqueDisplayName(dealId, desired) {
-  const db = getDb();
+async function uniqueDisplayName(dealId, desired) {
   const ext = path.extname(desired);
   const base = desired.slice(0, desired.length - ext.length);
   let name = desired;
   let n = 2;
-  while (db.prepare("SELECT id FROM files WHERE deal_id = ? AND display_name = ?").get(dealId, name)) {
+  while (await one("SELECT id FROM files WHERE deal_id = ? AND display_name = ?", [dealId, name])) {
     name = `${base} ${n}${ext}`;
     n += 1;
   }
   return name;
 }
 
-export function saveBufferFile({ deal, task, actor, buffer, originalName, docType, category, placeholder = false, mime }) {
-  const db = getDb();
-  const folder = path.join(dataDir(), "uploads", String(deal.id));
-  fs.mkdirSync(folder, { recursive: true });
+export async function saveBufferFile({ deal, task, actor, buffer, originalName, docType, category, placeholder = false, mime }) {
   const stored = `${crypto.randomBytes(8).toString("hex")}${path.extname(originalName || "") || ".pdf"}`;
-  const rel = path.join("uploads", String(deal.id), stored);
-  fs.writeFileSync(path.join(dataDir(), rel), buffer);
   const type = docType || task?.doc_type || "Document";
   const cat = category || task?.category || "contract";
-  const display = uniqueDisplayName(deal.id, displayName(deal.street, type, originalName || `${type}.pdf`));
-  const info = db.prepare(`
+  const display = await uniqueDisplayName(deal.id, displayName(deal.street, type, originalName || `${type}.pdf`));
+  const info = await run(`
     INSERT INTO files (
       deal_id, task_id, category, doc_type, display_name, stored_name, rel_path, drive_path, mime, size,
-      placeholder, uploaded_by, uploaded_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    deal.id, task?.id || null, cat, type, display, stored, rel, drivePathFor(deal.street, type),
-    mime || "application/pdf", buffer.length, placeholder ? 1 : 0, actor?.id || null, nowIso(),
-  );
-  return db.prepare("SELECT * FROM files WHERE id = ?").get(Number(info.lastInsertRowid));
+      placeholder, uploaded_by, uploaded_at, content
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `, [
+    deal.id, task?.id || null, cat, type, display, stored, "", drivePathFor(deal.street, type),
+    mime || "application/pdf", buffer.length, placeholder ? 1 : 0, actor?.id || null, nowIso(), buffer,
+  ]);
+  return await one(`SELECT ${FILE_COLUMNS} FROM files WHERE id = ?`, [Number(info.lastInsertRowid)]);
 }
 
-function placeholderSet(deal, actor) {
+async function placeholderSet(deal, actor) {
   const docs = [
     ["Property Profile", "acquisitions"],
     ["Closing Checklist", "closing"],
@@ -371,23 +353,20 @@ function placeholderSet(deal, actor) {
       "Prepared for the deal file.",
       "Replace this sheet by submitting the matching task.",
     ]);
-    saveBufferFile({
+    await saveBufferFile({
       deal, actor, buffer: pdf, originalName: `${docType}.pdf`, docType, category, placeholder: docType === "ARV",
     });
   }
 }
 
-function ensureUtilities(dealId) {
-  const db = getDb();
-  const count = db.prepare("SELECT COUNT(*) AS n FROM utilities WHERE deal_id = ?").get(dealId).n;
+async function ensureUtilities(dealId) {
+  const count = Number((await one("SELECT COUNT(*)::int AS n FROM utilities WHERE deal_id = ?", [dealId])).n);
   if (count) return;
-  const insert = db.prepare(
-    "INSERT INTO utilities (deal_id, kind, company, call_date, meters, account_no, turn_on, turn_off) VALUES (?, ?, '', '', '', '', '', '')",
-  );
-  for (const kind of ["water", "electric", "gas"]) insert.run(dealId, kind);
+  const insert = "INSERT INTO utilities (deal_id, kind, company, call_date, meters, account_no, turn_on, turn_off) VALUES (?, ?, '', '', '', '', '', '')";
+  for (const kind of ["water", "electric", "gas"]) await run(insert, [dealId, kind]);
 }
 
-function writeHandoff(deal, tasks, actor) {
+async function writeHandoff(deal, tasks, actor) {
   const lines = [
     "LTD Step-by-Step Process",
     "TC handoff packet",
@@ -413,16 +392,16 @@ function writeHandoff(deal, tasks, actor) {
   }
   lines.push("Signed contract, ARV sheet, photo status, and open house status are filed on this deal.");
   const pdf = buildPdf(lines);
-  saveBufferFile({
+  await saveBufferFile({
     deal, actor, buffer: pdf, originalName: "TC Handoff.pdf", docType: "TC Handoff", category: "acquisitions",
   });
 }
 
-function markComplete(task, gateState, actor, message) {
-  getDb().prepare(`
+async function markComplete(task, gateState, actor, message) {
+  await run(`
     UPDATE tasks SET status = 'complete', gate_json = ?, completed_by = ?, completed_at = ? WHERE id = ?
-  `).run(JSON.stringify(gateState || parseJson(task.gate_json, {})), actor?.id || null, nowIso(), task.id);
-  if (message) logActivity(task.deal_id, actor?.id, "task", message);
+  `, [JSON.stringify(gateState || parseJson(task.gate_json, {})), actor?.id || null, nowIso(), task.id]);
+  if (message) await logActivity(task.deal_id, actor?.id, "task", message);
 }
 
 function suggestedSection(deal, tasks, flags) {
@@ -487,29 +466,28 @@ function summarize(deal, tasks, files) {
   };
 }
 
-export function recompute(dealId, actor = null) {
-  const db = getDb();
+export async function recompute(dealId, actor = null) {
   for (let guard = 0; guard < 6; guard += 1) {
-    const deal = loadDeal(dealId);
-    let tasks = annotate(loadTasks(dealId), deal);
-    const files = loadFiles(dealId);
+    const deal = await loadDeal(dealId);
+    let tasks = annotate(await loadTasks(dealId), deal);
+    const files = await loadFiles(dealId);
     const opened = new Set(String(deal.opened_stages || "acq").split(",").filter(Boolean));
 
     const photoTask = tasks.find((task) => task.gate === "photos_received" && task.applies && !task.waived);
     if (photoTask && !isDone(photoTask) && !photoTask.locked && photoFiles(files).length) {
-      markComplete(photoTask, { answer: "yes", auto: true }, actor, `${deal.street}: photos received turned Yes because the ACQ photos are on the file.`);
+      await markComplete(photoTask, { answer: "yes", auto: true }, actor, `${deal.street}: photos received turned Yes because the ACQ photos are on the file.`);
       continue;
     }
 
     if (stageDone(tasks, "acq") && !opened.has("tc")) {
       opened.add("tc");
-      db.prepare("UPDATE deals SET opened_stages = ? WHERE id = ?").run([...opened].join(","), dealId);
-      const fresh = loadDeal(dealId);
-      materializeStage(fresh, "tc");
-      writeHandoff(fresh, tasks, actor);
-      logActivity(dealId, actor?.id, "handoff", `${fresh.street} moved from ACQ to TC. The handoff packet is in the deal file.`);
-      const tcTask = db.prepare("SELECT id FROM tasks WHERE deal_id = ? AND stage = 'tc' ORDER BY sort LIMIT 1").get(dealId);
-      notify(
+      await run("UPDATE deals SET opened_stages = ? WHERE id = ?", [[...opened].join(","), dealId]);
+      const fresh = await loadDeal(dealId);
+      await materializeStage(fresh, "tc");
+      await writeHandoff(fresh, tasks, actor);
+      await logActivity(dealId, actor?.id, "handoff", `${fresh.street} moved from ACQ to TC. The handoff packet is in the deal file.`);
+      const tcTask = await one("SELECT id FROM tasks WHERE deal_id = ? AND stage = 'tc' ORDER BY sort LIMIT 1", [dealId]);
+      await notify(
         fresh.tc_user_id,
         dealId,
         tcTask?.id,
@@ -521,11 +499,11 @@ export function recompute(dealId, actor = null) {
 
     if (introDone(tasks) && !opened.has("dispo")) {
       opened.add("dispo");
-      db.prepare("UPDATE deals SET opened_stages = ? WHERE id = ?").run([...opened].join(","), dealId);
-      const fresh = loadDeal(dealId);
-      materializeStage(fresh, "dispo");
-      logActivity(dealId, actor?.id, "handoff", `${fresh.street} is in Dispo. Access, photos, and marketing are on the file.`);
-      notify(
+      await run("UPDATE deals SET opened_stages = ? WHERE id = ?", [[...opened].join(","), dealId]);
+      const fresh = await loadDeal(dealId);
+      await materializeStage(fresh, "dispo");
+      await logActivity(dealId, actor?.id, "handoff", `${fresh.street} is in Dispo. Access, photos, and marketing are on the file.`);
+      await notify(
         fresh.dispo_user_id,
         dealId,
         null,
@@ -535,38 +513,35 @@ export function recompute(dealId, actor = null) {
       continue;
     }
 
-    if (syncOpened(deal, tasks)) continue;
+    if (await syncOpened(deal, tasks)) continue;
 
     const marketing = tasks.find((task) => task.template_key === "dispo.marketing");
     if (marketing && !marketing.locked && !isDone(marketing) && !deal.marketing_notified) {
-      db.prepare("UPDATE deals SET marketing_notified = 1 WHERE id = ?").run(dealId);
+      await run("UPDATE deals SET marketing_notified = 1 WHERE id = ?", [dealId]);
       const owner = deal.dispo_user_id;
-      notify(
+      await notify(
         owner,
         dealId,
         marketing.id,
         `${deal.street} is ready to market`,
         "Access and photos are both confirmed. This stayed in the app — nothing was emailed.",
       );
-      logActivity(dealId, actor?.id, "notify", `${deal.street} is ready to market. ${DISPO_LABEL[deal.dispo_code] || "Dispo"} was notified in the app.`);
+      await logActivity(dealId, actor?.id, "notify", `${deal.street} is ready to market. ${DISPO_LABEL[deal.dispo_code] || "Dispo"} was notified in the app.`);
       continue;
     }
 
     const summary = summarize(deal, tasks, files);
     let section = deal.section;
     if (deal.section_mode !== "manual") section = suggestedSection(deal, tasks, summary);
-    db.prepare(`
+    await run(`
       UPDATE deals SET
         app_stage = ?, percent = ?, missing_count = ?, missing_severity = ?, stuck = ?,
         next_action = ?, overdue_count = ?, section = ?, updated_at = ?
       WHERE id = ?
-    `).run(
-      summary.appStage, summary.percent, summary.missingCount, summary.missingSeverity, summary.stuck ? 1 : 0,
-      summary.nextAction, summary.overdue.length, section, nowIso(), dealId,
-    );
+    `, [summary.appStage, summary.percent, summary.missingCount, summary.missingSeverity, summary.stuck ? 1 : 0, summary.nextAction, summary.overdue.length, section, nowIso(), dealId]);
     return summary;
   }
-  return summarize(loadDeal(dealId), annotate(loadTasks(dealId), loadDeal(dealId)), loadFiles(dealId));
+  return summarize(await loadDeal(dealId), annotate(await loadTasks(dealId), await loadDeal(dealId)), await loadFiles(dealId));
 }
 
 function money(value) {
@@ -645,15 +620,14 @@ function presentTask(task, tasks, files, users) {
   };
 }
 
-export function presentDeal(dealId) {
-  const db = getDb();
-  const deal = loadDeal(dealId);
-  const tasks = annotate(loadTasks(dealId), deal);
-  const files = loadFiles(dealId);
-  const users = db.prepare("SELECT * FROM users").all();
+export async function presentDeal(dealId) {
+  const deal = await loadDeal(dealId);
+  const tasks = annotate(await loadTasks(dealId), deal);
+  const files = await loadFiles(dealId);
+  const users = await many("SELECT * FROM users", []);
   const summary = summarize(deal, tasks, files);
   const opened = new Set(String(deal.opened_stages || "acq").split(",").filter(Boolean));
-  const upcoming = templateRows()
+  const upcoming = (await templateRows())
     .filter((template) => !opened.has(template.stage) && applies(template, deal) && template.required && !template.optional)
     .map((template) => ({
       key: template.template_key,
@@ -673,7 +647,7 @@ export function presentDeal(dealId) {
   });
   const extras = parseJson(deal.extras, {});
   const profit = deal.sold_price != null && deal.all_in_cost != null ? deal.sold_price - deal.all_in_cost - 3000 : null;
-  const utilities = db.prepare("SELECT * FROM utilities WHERE deal_id = ? ORDER BY id").all(dealId).map((row) => ({
+  const utilities = (await many("SELECT * FROM utilities WHERE deal_id = ? ORDER BY id", [dealId])).map((row) => ({
     id: row.id,
     kind: row.kind,
     company: row.company,
@@ -685,19 +659,19 @@ export function presentDeal(dealId) {
     suggestedTurnOn: deal.date_bought || "",
     suggestedTurnOff: deal.date_sold ? addBusinessDays(deal.date_sold, 2) : "",
   }));
-  const expenses = db.prepare("SELECT * FROM expenses WHERE deal_id = ? ORDER BY id").all(dealId).map((row) => ({
+  const expenses = (await many("SELECT * FROM expenses WHERE deal_id = ? ORDER BY id", [dealId])).map((row) => ({
     id: row.id,
     label: row.label,
     amount: row.amount_cents / 100,
     date: row.incurred_on,
     note: row.note,
   }));
-  const contacts = db.prepare("SELECT * FROM contacts WHERE deal_id = ? ORDER BY id").all(dealId);
-  const activity = db.prepare(`
+  const contacts = await many("SELECT * FROM contacts WHERE deal_id = ? ORDER BY id", [dealId]);
+  const activity = (await many(`
     SELECT activity.*, users.name AS actor_name
     FROM activity LEFT JOIN users ON users.id = activity.actor_id
     WHERE activity.deal_id = ? ORDER BY activity.id DESC LIMIT 80
-  `).all(dealId).map((row) => ({
+  `, [dealId])).map((row) => ({
     id: row.id,
     kind: row.kind,
     message: row.message,
@@ -800,8 +774,8 @@ export function presentDeal(dealId) {
   };
 }
 
-export function listDeals() {
-  const rows = getDb().prepare("SELECT * FROM deals ORDER BY stuck DESC, overdue_count DESC, missing_count DESC, street").all();
+export async function listDeals() {
+  const rows = await many("SELECT * FROM deals ORDER BY stuck DESC, overdue_count DESC, missing_count DESC, street", []);
   return rows.map((deal) => ({
     id: deal.id,
     street: deal.street,
@@ -840,7 +814,7 @@ function intOrNull(value) {
   return Math.round(number);
 }
 
-export function createDeal(input, file, actor) {
+export async function createDeal(input, file, actor) {
   const street = String(input.street || "").trim();
   const zip = String(input.zip || "").trim();
   if (!street || !zip) throw httpError(400, "Street address and zip are required.");
@@ -848,46 +822,21 @@ export function createDeal(input, file, actor) {
   if (!input.dateUc) throw httpError(400, "Date UC is the intake date.");
   if (!file) throw httpError(400, "Upload the signed purchase agreement PDF.");
   const key = normKey(street, zip);
-  const db = getDb();
-  if (db.prepare("SELECT id FROM deals WHERE norm_key = ?").get(key)) {
+  if (await one("SELECT id FROM deals WHERE norm_key = ?", [key])) {
     throw httpError(409, "A deal with this street and zip is already on the board.");
   }
-  const assigned = assigneesFor({ hbsName: input.hbsName, tcName: input.tcName, dispoCode: input.dispoCode });
-  const info = db.prepare(`
+  const assigned = await assigneesFor({ hbsName: input.hbsName, tcName: input.tcName, dispoCode: input.dispoCode });
+  const info = await run(`
     INSERT INTO deals (
       street, city, state, county, zip, norm_key, sheet_stage, section, section_mode, deal_type, exit_strategy,
       lead_created, date_uc, contract_exp, lead_source, lead_qualifier, hbs_name, acq_user_id, purchase_price,
       tc_name, tc_user_id, dispo_code, dispo_user_id, opened_stages, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'new_contracts', 'auto', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'acq', ?, ?)
-  `).run(
-    street,
-    input.city || "Fort Wayne",
-    input.state || "IN",
-    input.county || "Allen",
-    zip,
-    key,
-    input.sheetStage || "nc",
-    input.dealType || "Cash",
-    input.exitStrategy || "TBD",
-    input.leadCreated || input.dateUc,
-    input.dateUc,
-    input.contractExp || null,
-    input.leadSource || "",
-    input.leadQualifier || "",
-    input.hbsName,
-    assigned.acqUserId,
-    intOrNull(input.purchasePrice),
-    input.tcName || "",
-    assigned.tcUserId,
-    input.dispoCode || "",
-    assigned.dispoUserId,
-    nowIso(),
-    nowIso(),
-  );
-  const deal = loadDeal(Number(info.lastInsertRowid));
-  materializeStage(deal, "acq");
-  ensureUtilities(deal.id);
-  saveBufferFile({
+  `, [street, input.city || "Fort Wayne", input.state || "IN", input.county || "Allen", zip, key, input.sheetStage || "nc", input.dealType || "Cash", input.exitStrategy || "TBD", input.leadCreated || input.dateUc, input.dateUc, input.contractExp || null, input.leadSource || "", input.leadQualifier || "", input.hbsName, assigned.acqUserId, intOrNull(input.purchasePrice), input.tcName || "", assigned.tcUserId, input.dispoCode || "", assigned.dispoUserId, nowIso(), nowIso()]);
+  const deal = await loadDeal(Number(info.lastInsertRowid));
+  await materializeStage(deal, "acq");
+  await ensureUtilities(deal.id);
+  await saveBufferFile({
     deal,
     actor,
     buffer: file.buffer,
@@ -896,20 +845,18 @@ export function createDeal(input, file, actor) {
     category: "contract",
     mime: file.mimetype,
   });
-  placeholderSet(deal, actor);
+  await placeholderSet(deal, actor);
   if (input.sellerName) {
-    db.prepare("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Seller', ?, ?, '', '')")
-      .run(deal.id, input.sellerName, input.sellerPhone || "");
+    await run("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Seller', ?, ?, '', '')", [deal.id, input.sellerName, input.sellerPhone || ""]);
   }
-  logActivity(deal.id, actor?.id, "intake", `${actor?.name || "LTD"} opened ${street} from the contract-signed intake. Routed to ${input.hbsName}.`);
-  notify(assigned.acqUserId, deal.id, null, `${street} is yours`, "Contract signed. The ARV sheet is the first step. This notice stays in the app.");
-  recompute(deal.id, actor);
-  return presentDeal(deal.id);
+  await logActivity(deal.id, actor?.id, "intake", `${actor?.name || "LTD"} opened ${street} from the contract-signed intake. Routed to ${input.hbsName}.`);
+  await notify(assigned.acqUserId, deal.id, null, `${street} is yours`, "Contract signed. The ARV sheet is the first step. This notice stays in the app.");
+  await recompute(deal.id, actor);
+  return await presentDeal(deal.id);
 }
 
-export function updateDeal(dealId, patch, actor) {
-  const deal = loadDeal(dealId);
-  const db = getDb();
+export async function updateDeal(dealId, patch, actor) {
+  const deal = await loadDeal(dealId);
   const extras = parseJson(deal.extras, {});
   const assignments = { ...deal };
   let sectionMode = deal.section_mode;
@@ -926,8 +873,8 @@ export function updateDeal(dealId, patch, actor) {
       extras[key] = value;
     }
   }
-  const assigned = assigneesFor(assignments);
-  db.prepare(`
+  const assigned = await assigneesFor(assignments);
+  await run(`
     UPDATE deals SET
       street=@street, city=@city, state=@state, county=@county, zip=@zip, norm_key=@norm_key,
       sheet_stage=@sheet_stage, section=@section, section_mode=@section_mode, deal_type=@deal_type,
@@ -945,7 +892,7 @@ export function updateDeal(dealId, patch, actor) {
       mr_status=@mr_status, mr_reason=@mr_reason, fror_status=@fror_status, has_tenant=@has_tenant,
       tenant_paying=@tenant_paying, closing_rescheduled=@closing_rescheduled, extras=@extras, updated_at=@updated_at
     WHERE id=@id
-  `).run({
+  `, {
     street: assignments.street,
     city: assignments.city,
     state: assignments.state,
@@ -1006,19 +953,18 @@ export function updateDeal(dealId, patch, actor) {
     updated_at: nowIso(),
     id: dealId,
   });
-  const fresh = loadDeal(dealId);
-  db.prepare("UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND stage = 'acq' AND status = 'open'").run(fresh.acq_user_id, dealId);
-  db.prepare("UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND stage = 'tc' AND status = 'open'").run(fresh.tc_user_id, dealId);
-  db.prepare("UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND stage = 'dispo' AND status = 'open'").run(fresh.dispo_user_id, dealId);
-  logActivity(dealId, actor?.id, "profile", `${actor?.name || "LTD"} updated the deal profile.`);
-  recompute(dealId, actor);
-  return presentDeal(dealId);
+  const fresh = await loadDeal(dealId);
+  await run("UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND stage = 'acq' AND status = 'open'", [fresh.acq_user_id, dealId]);
+  await run("UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND stage = 'tc' AND status = 'open'", [fresh.tc_user_id, dealId]);
+  await run("UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND stage = 'dispo' AND status = 'open'", [fresh.dispo_user_id, dealId]);
+  await logActivity(dealId, actor?.id, "profile", `${actor?.name || "LTD"} updated the deal profile.`);
+  await recompute(dealId, actor);
+  return await presentDeal(dealId);
 }
 
-export function submitTask(dealId, taskId, actor, values, uploads) {
-  const db = getDb();
-  let deal = loadDeal(dealId);
-  let tasks = annotate(loadTasks(dealId), deal);
+export async function submitTask(dealId, taskId, actor, values, uploads) {
+  let deal = await loadDeal(dealId);
+  let tasks = annotate(await loadTasks(dealId), deal);
   const task = tasks.find((item) => item.id === Number(taskId));
   if (!task || !task.applies) throw httpError(404, "Task not found on this deal.");
   if (task.waived) throw httpError(409, "This step is waived because the file is in fallout.");
@@ -1027,42 +973,39 @@ export function submitTask(dealId, taskId, actor, values, uploads) {
   for (const upload of uploads || []) {
     const docType = task.config?.file?.docType || task.doc_type || "Document";
     const category = task.config?.file?.category || task.category || "contract";
-    const saved = saveBufferFile({
+    const saved = await saveBufferFile({
       deal, task, actor, buffer: upload.buffer, originalName: upload.originalname, docType, category, mime: upload.mimetype,
     });
     filed.push(saved.display_name);
   }
   const gateState = { ...parseJson(task.gate_json, {}), ...values };
   if (values.checks && typeof values.checks === "object") gateState.checks = values.checks;
-  db.prepare("UPDATE tasks SET gate_json = ? WHERE id = ?").run(JSON.stringify(gateState), task.id);
-  deal = loadDeal(dealId);
+  await run("UPDATE tasks SET gate_json = ? WHERE id = ?", [JSON.stringify(gateState), task.id]);
+  deal = await loadDeal(dealId);
   const freshTask = { ...task, gate_json: JSON.stringify(gateState) };
-  const evaluation = evaluateTask(freshTask, loadFiles(dealId));
+  const evaluation = evaluateTask(freshTask, await loadFiles(dealId));
   if (!evaluation.satisfied) {
-    recompute(dealId, actor);
-    return { ok: false, missing: evaluation.missing, filed, deal: presentDeal(dealId) };
+    await recompute(dealId, actor);
+    return { ok: false, missing: evaluation.missing, filed, deal: await presentDeal(dealId) };
   }
-  markComplete(freshTask, gateState, actor, null);
+  await markComplete(freshTask, gateState, actor, null);
   if (task.template_key === "dispo.access") {
     const tenant = gateState.method === "Tenant occupied" ? 1 : deal.has_tenant;
-    db.prepare("UPDATE deals SET access_details = ?, date_of_access = COALESCE(NULLIF(date_of_access, ''), ?), has_tenant = ? WHERE id = ?")
-      .run(`${gateState.method || ""}${gateState.details ? ` — ${gateState.details}` : ""}`, todayISO(), tenant, dealId);
+    await run("UPDATE deals SET access_details = ?, date_of_access = COALESCE(NULLIF(date_of_access, ''), ?), has_tenant = ? WHERE id = ?", [`${gateState.method || ""}${gateState.details ? ` — ${gateState.details}` : ""}`, todayISO(), tenant, dealId]);
   }
   if (task.template_key === "dispo.marketing" && gateState.date) {
-    db.prepare("UPDATE deals SET date_listed = COALESCE(NULLIF(date_listed, ''), ?) WHERE id = ?").run(gateState.date, dealId);
+    await run("UPDATE deals SET date_listed = COALESCE(NULLIF(date_listed, ''), ?) WHERE id = ?", [gateState.date, dealId]);
   }
   if (task.template_key === "fallout.mr") {
-    db.prepare("UPDATE deals SET mr_status = ?, mr_reason = ?, section = 'releases', section_mode = 'manual' WHERE id = ?")
-      .run(gateState.status || deal.mr_status, gateState.reason || deal.mr_reason, dealId);
+    await run("UPDATE deals SET mr_status = ?, mr_reason = ?, section = 'releases', section_mode = 'manual' WHERE id = ?", [gateState.status || deal.mr_status, gateState.reason || deal.mr_reason, dealId]);
   }
   if (task.template_key === "fallout.fror") {
-    db.prepare("UPDATE deals SET fror_status = ?, section = 'fror', section_mode = 'manual' WHERE id = ?")
-      .run(gateState.status || "", dealId);
+    await run("UPDATE deals SET fror_status = ?, section = 'fror', section_mode = 'manual' WHERE id = ?", [gateState.status || "", dealId]);
   }
   const fileNote = filed.length ? ` Filed ${filed.join(", ")}.` : "";
-  logActivity(dealId, actor?.id, "submit", `${actor?.name || "LTD"} submitted ${task.title}.${fileNote}`);
-  recompute(dealId, actor);
-  const after = presentDeal(dealId);
+  await logActivity(dealId, actor?.id, "submit", `${actor?.name || "LTD"} submitted ${task.title}.${fileNote}`);
+  await recompute(dealId, actor);
+  const after = await presentDeal(dealId);
   const next = (after.tasks || []).find((item) => item.ui === "missing" || item.ui === "ready");
   return {
     ok: true,
@@ -1073,22 +1016,22 @@ export function submitTask(dealId, taskId, actor, values, uploads) {
   };
 }
 
-export function overrideTask(dealId, taskId, actor, note) {
+export async function overrideTask(dealId, taskId, actor, note) {
   if (actor?.role !== "manager") throw httpError(403, "A manager note is required to override a gate.");
   if (!String(note || "").trim()) throw httpError(400, "Add an audit note for the override.");
-  const deal = loadDeal(dealId);
-  const tasks = annotate(loadTasks(dealId), deal);
+  const deal = await loadDeal(dealId);
+  const tasks = annotate(await loadTasks(dealId), deal);
   const task = tasks.find((item) => item.id === Number(taskId));
   if (!task) throw httpError(404, "Task not found.");
-  getDb().prepare(`
+  await run(`
     UPDATE tasks SET status = 'overridden', override_note = ?, completed_by = ?, completed_at = ? WHERE id = ?
-  `).run(String(note).trim(), actor.id, nowIso(), task.id);
-  logActivity(dealId, actor.id, "override", `${actor.name} overrode ${task.title}. Note: ${String(note).trim()}`);
-  recompute(dealId, actor);
-  return presentDeal(dealId);
+  `, [String(note).trim(), actor.id, nowIso(), task.id]);
+  await logActivity(dealId, actor.id, "override", `${actor.name} overrode ${task.title}. Note: ${String(note).trim()}`);
+  await recompute(dealId, actor);
+  return await presentDeal(dealId);
 }
 
-export function addExpense(dealId, input, actor) {
+export async function addExpense(dealId, input, actor) {
   const label = String(input.label || "").trim();
   if (!label) throw httpError(400, "Name the expense.");
   if (/(earnest|\bemd\b|commission|lender|\bloan\b)/i.test(label)) {
@@ -1096,39 +1039,37 @@ export function addExpense(dealId, input, actor) {
   }
   const amount = Number(input.amount);
   if (Number.isNaN(amount)) throw httpError(400, "Enter an amount. Refunds are negative.");
-  getDb().prepare(
+  await run(
     "INSERT INTO expenses (deal_id, label, amount_cents, incurred_on, note) VALUES (?, ?, ?, ?, ?)",
-  ).run(dealId, label, Math.round(amount * 100), input.date || todayISO(), input.note || "");
-  logActivity(dealId, actor?.id, "expense", `${actor?.name || "LTD"} added ${label} (${amount < 0 ? "refund" : "expense"}).`);
-  return presentDeal(dealId);
+  [dealId, label, Math.round(amount * 100), input.date || todayISO(), input.note || ""]);
+  await logActivity(dealId, actor?.id, "expense", `${actor?.name || "LTD"} added ${label} (${amount < 0 ? "refund" : "expense"}).`);
+  return await presentDeal(dealId);
 }
 
-export function saveUtilities(dealId, rows, actor) {
-  const db = getDb();
-  ensureUtilities(dealId);
-  const update = db.prepare(`
+export async function saveUtilities(dealId, rows, actor) {
+  await ensureUtilities(dealId);
+  const update = `
     UPDATE utilities SET company = ?, call_date = ?, meters = ?, account_no = ?, turn_on = ?, turn_off = ?
     WHERE deal_id = ? AND kind = ?
-  `);
+  `;
   for (const row of rows || []) {
-    update.run(row.company || "", row.callDate || "", row.meters || "", row.accountNo || "", row.turnOn || "", row.turnOff || "", dealId, row.kind);
+    await run(update, [row.company || "", row.callDate || "", row.meters || "", row.accountNo || "", row.turnOn || "", row.turnOff || "", dealId, row.kind]);
   }
-  logActivity(dealId, actor?.id, "utilities", `${actor?.name || "LTD"} updated utilities.`);
-  return presentDeal(dealId);
+  await logActivity(dealId, actor?.id, "utilities", `${actor?.name || "LTD"} updated utilities.`);
+  return await presentDeal(dealId);
 }
 
-export function addContact(dealId, input) {
-  getDb().prepare("INSERT INTO contacts (deal_id, role, name, email, phone, note) VALUES (?, ?, ?, ?, ?, ?)")
-    .run(dealId, input.role || "Contact", input.name || "", input.email || "", input.phone || "", input.note || "");
-  return presentDeal(dealId);
+export async function addContact(dealId, input) {
+  await run("INSERT INTO contacts (deal_id, role, name, email, phone, note) VALUES (?, ?, ?, ?, ?, ?)", [dealId, input.role || "Contact", input.name || "", input.email || "", input.phone || "", input.note || ""]);
+  return await presentDeal(dealId);
 }
 
-export function myTasks(userId) {
-  const deals = listDeals();
+export async function myTasks(userId) {
+  const deals = await listDeals();
   const mine = [];
   const team = [];
   for (const summary of deals) {
-    const full = presentDeal(summary.id);
+    const full = await presentDeal(summary.id);
     for (const task of full.tasks) {
       if (!(task.ui === "missing" || task.ui === "ready")) continue;
       const row = {
@@ -1152,10 +1093,10 @@ export function myTasks(userId) {
   return { mine, team };
 }
 
-export function taskByToken(token) {
-  const row = getDb().prepare("SELECT * FROM tasks WHERE token = ?").get(token);
+export async function taskByToken(token) {
+  const row = await one("SELECT * FROM tasks WHERE token = ?", [token]);
   if (!row) throw httpError(404, "This task link is not on a deal.");
-  const deal = presentDeal(row.deal_id);
+  const deal = await presentDeal(row.deal_id);
   const task = deal.tasks.find((item) => item.token === token);
   return {
     deal: {
@@ -1173,8 +1114,8 @@ export function taskByToken(token) {
   };
 }
 
-export function inboxCsv() {
-  const deals = getDb().prepare("SELECT * FROM deals ORDER BY id").all();
+export async function inboxCsv() {
+  const deals = await many("SELECT * FROM deals ORDER BY id", []);
   const lines = [[
     "#", "Address", "Stage", "County", "City", "State", "Zip", "Lead created date", "Date UC to Buy",
     "Contract Exp. Date", "Lead Source", "Lead Qualifier", "Home Buying Specialist", "TC", "Dispo rep",
@@ -1197,28 +1138,28 @@ function csvCell(value) {
   return text;
 }
 
-export function externalWritesEnabled() {
-  const row = getDb().prepare("SELECT value FROM settings WHERE key = 'external_writes'").get();
+export async function externalWritesEnabled() {
+  const row = await one("SELECT value FROM settings WHERE key = 'external_writes'", []);
   return row?.value === "1";
 }
 
-export function setExternalWrites(enabled) {
-  getDb().prepare(`
+export async function setExternalWrites(enabled) {
+  await run(`
     INSERT INTO settings (key, value) VALUES ('external_writes', ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
-  `).run(enabled ? "1" : "0");
+  `, [enabled ? "1" : "0"]);
 }
 
-export function assertNoLiveWrite() {
-  if (!externalWritesEnabled()) {
+export async function assertNoLiveWrite() {
+  if (!await externalWritesEnabled()) {
     throw httpError(403, "Live Google Sheet and Drive writes are off. Dakota turns this on after review. Nothing was sent.");
   }
   throw httpError(409, "The write connector is not configured. Nothing was sent to Google.");
 }
 
-export function settingsView() {
+export async function settingsView() {
   return {
-    externalWrites: externalWritesEnabled(),
+    externalWrites: await externalWritesEnabled(),
     driveParentId: "1hlPEd0k5ZYbSzb0XFAwOufqLJ5JTKPkU",
     driveParentName: "Property Folders",
     inboxTab: "New Contracts Inbox",

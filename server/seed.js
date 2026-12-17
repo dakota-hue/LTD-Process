@@ -1,4 +1,4 @@
-import { getDb } from "./db.js";
+import { many, one, run } from "./db.js";
 import { buildPdf } from "./pdf.js";
 import {
   ensureTemplate,
@@ -29,24 +29,23 @@ function pdf(title, lines) {
   return buildPdf(["LTD Step-by-Step Process", title, "", ...lines]);
 }
 
-export function seed() {
-  const db = getDb();
-  if (db.prepare("SELECT COUNT(*) AS n FROM deals").get().n > 0) return false;
-  ensureTemplate();
-  setExternalWrites(false);
-  db.prepare(`
+export async function seed() {
+  if (Number((await one("SELECT COUNT(*)::int AS n FROM deals", [])).n) > 0) return false;
+  await ensureTemplate();
+  await setExternalWrites(false);
+  await run(`
     INSERT INTO settings (key, value) VALUES ('drive_parent_id', '1hlPEd0k5ZYbSzb0XFAwOufqLJ5JTKPkU')
     ON CONFLICT(key) DO NOTHING
-  `).run();
-  const insertUser = db.prepare(`
+  `, []);
+  const insertUser = `
     INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code) VALUES (?, ?, ?, ?, ?, ?, ?)
-  `);
-  for (const user of USERS) insertUser.run(...user);
-  const idOf = (email) => db.prepare("SELECT id FROM users WHERE email = ?").get(email).id;
-  const dakota = idOf("dakota@selltoltd.com");
-  const andrew = idOf("andrew@selltoltd.com");
-  const kane = idOf("kane@selltoltd.com");
-  const rocelie = idOf("rocelie@selltoltd.com");
+  `;
+  for (const user of USERS) await run(insertUser, [...user]);
+  const idOf = async (email) => (await one("SELECT id FROM users WHERE email = ?", [email])).id;
+  const dakota = await idOf("dakota@selltoltd.com");
+  const andrew = await idOf("andrew@selltoltd.com");
+  const kane = await idOf("kane@selltoltd.com");
+  const rocelie = await idOf("rocelie@selltoltd.com");
 
   const deals = [
     {
@@ -64,7 +63,7 @@ export function seed() {
     {
       street: "2408 Crescent Ave", zip: "46805", sheet: "ps", section: "photos_scheduled", type: "Cash", exit: "Wholetail",
       lead: "2026-12-04", uc: "2026-12-09", exp: "2026-12-29", source: "TV", qualifier: "Occupied, open house needs a yes",
-      hbs: "Andrew", acq: andrew, price: 89500, tc: "Zach", tcId: idOf("zach@selltoltd.com"), dispo: "ZS", dispoId: idOf("zach@selltoltd.com"),
+      hbs: "Andrew", acq: andrew, price: 89500, tc: "Zach", tcId: await idOf("zach@selltoltd.com"), dispo: "ZS", dispoId: await idOf("zach@selltoltd.com"),
       opened: "acq", seller: "Naomi Briggs", phone: "260-555-0194",
     },
     {
@@ -76,7 +75,7 @@ export function seed() {
     {
       street: "610 E Lewis St", zip: "46802", sheet: "ur", section: "in_dispo", type: "Cash", exit: "Wholesale",
       lead: "2026-11-20", uc: "2026-11-26", exp: "2027-01-06", source: "FSBO", qualifier: "No access and no photos",
-      hbs: "Nadine", acq: idOf("nadine@selltoltd.com"), price: 78000, tc: "Derek", tcId: idOf("derek@selltoltd.com"), dispo: "KD", dispoId: kane,
+      hbs: "Nadine", acq: await idOf("nadine@selltoltd.com"), price: 78000, tc: "Derek", tcId: await idOf("derek@selltoltd.com"), dispo: "KD", dispoId: kane,
       opened: "acq,tc,dispo", seller: "Sandra Cho", phone: "260-555-0160",
     },
     {
@@ -90,7 +89,7 @@ export function seed() {
     {
       street: "820 E Berry St", zip: "46802", sheet: "ss", section: "scheduled_close", type: "Financing", exit: "Wholesale",
       lead: "2026-10-20", uc: "2026-10-28", exp: "2026-12-22", source: "JV", qualifier: "Buyer closing is on the calendar",
-      hbs: "Devin", acq: idOf("devin@selltoltd.com"), price: 98000, tc: "Ryan", tcId: idOf("ryan@selltoltd.com"), dispo: "RW", dispoId: idOf("ryan@selltoltd.com"),
+      hbs: "Devin", acq: await idOf("devin@selltoltd.com"), price: 98000, tc: "Ryan", tcId: await idOf("ryan@selltoltd.com"), dispo: "RW", dispoId: await idOf("ryan@selltoltd.com"),
       opened: "acq,tc,dispo", seller: "Helen Mack", phone: "260-555-0188",
       closingSet: "2026-12-22", dateListed: "2026-12-02",
     },
@@ -104,7 +103,7 @@ export function seed() {
     },
   ];
 
-  const insert = db.prepare(`
+  const insert = `
     INSERT INTO deals (
       street, city, state, county, zip, norm_key, sheet_stage, section, section_mode, deal_type, exit_strategy,
       lead_created, date_uc, contract_exp, lead_source, lead_qualifier, hbs_name, acq_user_id, purchase_price,
@@ -120,10 +119,10 @@ export function seed() {
       @sold, @allIn, @payoff, @cash, @opened, @notified, @referral,
       @at, @at
     )
-  `);
+  `;
 
   for (const deal of deals) {
-    insert.run({
+    await run(insert, {
       street: deal.street,
       zip: deal.zip,
       norm: `${deal.street.toLowerCase().replace(/[^a-z0-9]/g, "")}|${deal.zip}`,
@@ -165,14 +164,14 @@ export function seed() {
     });
   }
 
-  const dealId = (street) => db.prepare("SELECT * FROM deals WHERE street = ?").get(street);
+  const dealId = async (street) => await one("SELECT * FROM deals WHERE street = ?", [street]);
 
   for (const spec of deals) {
-    const deal = dealId(spec.street);
-    for (const stage of spec.opened.split(",")) materializeStage(deal, stage);
+    const deal = await dealId(spec.street);
+    for (const stage of spec.opened.split(",")) await materializeStage(deal, stage);
     const actor = { id: spec.acq, name: spec.hbs };
     const pa = pdf(`${spec.street} PA`, [spec.street, "Signed purchase agreement", `Date UC ${spec.uc}`, "Fictional demo file"]);
-    saveBufferFile({ deal, actor, buffer: pa, originalName: "PA.pdf", docType: "PA", category: "contract" });
+    await saveBufferFile({ deal, actor, buffer: pa, originalName: "PA.pdf", docType: "PA", category: "contract" });
     for (const [docType, category] of [
       ["Property Profile", "acquisitions"],
       ["Closing Checklist", "closing"],
@@ -180,7 +179,7 @@ export function seed() {
       ["Expense Sheet", "expenses"],
       ["ARV", "acquisitions"],
     ]) {
-      saveBufferFile({
+      await saveBufferFile({
         deal,
         actor,
         buffer: pdf(`${spec.street} ${docType}`, [spec.street, docType, "Deal file sheet"]),
@@ -190,11 +189,11 @@ export function seed() {
         placeholder: docType === "ARV",
       });
     }
-    db.prepare("INSERT INTO utilities (deal_id, kind, company, call_date, meters, account_no, turn_on, turn_off) VALUES (?, ?, '', '', '', '', '', '')").run(deal.id, "water");
-    db.prepare("INSERT INTO utilities (deal_id, kind, company, call_date, meters, account_no, turn_on, turn_off) VALUES (?, ?, '', '', '', '', '', '')").run(deal.id, "electric");
-    db.prepare("INSERT INTO utilities (deal_id, kind, company, call_date, meters, account_no, turn_on, turn_off) VALUES (?, ?, '', '', '', '', '', '')").run(deal.id, "gas");
-    db.prepare("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Seller', ?, ?, '', 'Fictional demo contact')").run(deal.id, spec.seller, spec.phone);
-    logActivity(deal.id, spec.acq, "intake", `${spec.hbs} opened ${spec.street} from the contract-signed intake.`, `${spec.uc}T15:10:00.000Z`);
+    await run("INSERT INTO utilities (deal_id, kind, company, call_date, meters, account_no, turn_on, turn_off) VALUES (?, ?, '', '', '', '', '', '')", [deal.id, "water"]);
+    await run("INSERT INTO utilities (deal_id, kind, company, call_date, meters, account_no, turn_on, turn_off) VALUES (?, ?, '', '', '', '', '', '')", [deal.id, "electric"]);
+    await run("INSERT INTO utilities (deal_id, kind, company, call_date, meters, account_no, turn_on, turn_off) VALUES (?, ?, '', '', '', '', '', '')", [deal.id, "gas"]);
+    await run("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Seller', ?, ?, '', 'Fictional demo contact')", [deal.id, spec.seller, spec.phone]);
+    await logActivity(deal.id, spec.acq, "intake", `${spec.hbs} opened ${spec.street} from the contract-signed intake.`, `${spec.uc}T15:10:00.000Z`);
   }
 
   const yes = {
@@ -207,19 +206,18 @@ export function seed() {
     method: "Lockbox",
   };
 
-  function completeWhere(street, predicate, gate = yes) {
-    const deal = dealId(street);
-    const tasks = db.prepare("SELECT * FROM tasks WHERE deal_id = ?").all(deal.id);
+  async function completeWhere(street, predicate, gate = yes) {
+    const deal = await dealId(street);
+    const tasks = await many("SELECT * FROM tasks WHERE deal_id = ?", [deal.id]);
     for (const task of tasks) {
       if (!predicate(task)) continue;
-      db.prepare("UPDATE tasks SET status = 'complete', gate_json = ?, completed_by = ?, completed_at = ? WHERE id = ?")
-        .run(JSON.stringify(gate), deal.acq_user_id, "2026-12-16T18:00:00.000Z", task.id);
+      await run("UPDATE tasks SET status = 'complete', gate_json = ?, completed_by = ?, completed_at = ? WHERE id = ?", [JSON.stringify(gate), deal.acq_user_id, "2026-12-16T18:00:00.000Z", task.id]);
     }
   }
 
-  function addReal(street, docType, category, lines) {
-    const deal = dealId(street);
-    saveBufferFile({
+  async function addReal(street, docType, category, lines) {
+    const deal = await dealId(street);
+    await saveBufferFile({
       deal,
       actor: { id: deal.acq_user_id },
       buffer: pdf(`${street} ${docType}`, lines),
@@ -230,78 +228,63 @@ export function seed() {
   }
 
   for (const street of ["914 W Webster St", "2408 Crescent Ave", "1734 Lavina St", "610 E Lewis St", "3311 S Harrison St", "820 E Berry St", "110 W Wayne St"]) {
-    addReal(street, "ARV", "acquisitions", [street, "ARV workbook", "Property condition is filled out on the sheet"]);
-    completeWhere(street, (task) => task.template_key === "acq.arv");
+    await addReal(street, "ARV", "acquisitions", [street, "ARV workbook", "Property condition is filled out on the sheet"]);
+    await completeWhere(street, (task) => task.template_key === "acq.arv");
   }
 
-  completeWhere("2408 Crescent Ave", (task) => task.template_key === "acq.photos", { ...yes, answer: "yes", datetime: "2026-12-19T10:00" });
+  await completeWhere("2408 Crescent Ave", (task) => task.template_key === "acq.photos", { ...yes, answer: "yes", datetime: "2026-12-19T10:00" });
   for (const street of ["1734 Lavina St", "610 E Lewis St", "3311 S Harrison St", "820 E Berry St", "110 W Wayne St"]) {
-    completeWhere(street, (task) => task.template_key === "acq.photos", { answer: "yes", datetime: "2026-12-12T13:00" });
-    completeWhere(street, (task) => task.template_key === "acq.openhouse", { answer: "no", asked: "yes" });
+    await completeWhere(street, (task) => task.template_key === "acq.photos", { answer: "yes", datetime: "2026-12-12T13:00" });
+    await completeWhere(street, (task) => task.template_key === "acq.openhouse", { answer: "no", asked: "yes" });
   }
   for (const street of ["3311 S Harrison St", "820 E Berry St", "110 W Wayne St"]) {
-    addReal(street, "Photos", "acquisitions", [street, "Photo set received"]);
+    await addReal(street, "Photos", "acquisitions", [street, "Photo set received"]);
   }
 
-  completeWhere("1734 Lavina St", (task) => task.required && !task.optional && task.sort < 310);
-  addReal("1734 Lavina St", "TC Handoff", "acquisitions", ["Handoff packet", "ARV, photos, and open house are on the file"]);
-  logActivity(dealId("1734 Lavina St").id, andrew, "handoff", "1734 Lavina St moved from ACQ to TC. The handoff packet is in the deal file.", "2026-11-23T16:00:00.000Z");
+  await completeWhere("1734 Lavina St", (task) => task.required && !task.optional && task.sort < 310);
+  await addReal("1734 Lavina St", "TC Handoff", "acquisitions", ["Handoff packet", "ARV, photos, and open house are on the file"]);
+  await logActivity((await dealId("1734 Lavina St")).id, andrew, "handoff", "1734 Lavina St moved from ACQ to TC. The handoff packet is in the deal file.", "2026-11-23T16:00:00.000Z");
 
   for (const street of ["610 E Lewis St", "3311 S Harrison St", "820 E Berry St", "110 W Wayne St"]) {
-    completeWhere(street, (task) => task.stage === "tc" && task.required && !task.optional && task.sort <= 420 && task.branch !== "financing");
-    logActivity(dealId(street).id, rocelie, "handoff", `${street} is in Dispo. Access and photos are the next gates.`, "2026-12-05T16:00:00.000Z");
+    await completeWhere(street, (task) => task.stage === "tc" && task.required && !task.optional && task.sort <= 420 && task.branch !== "financing");
+    await logActivity((await dealId(street)).id, rocelie, "handoff", `${street} is in Dispo. Access and photos are the next gates.`, "2026-12-05T16:00:00.000Z");
   }
 
-  completeWhere("3311 S Harrison St", (task) => task.template_key === "dispo.access", { method: "Lockbox", details: "Code 4451, side door" });
-  completeWhere("3311 S Harrison St", (task) => task.template_key === "dispo.photos", { answer: "yes", auto: true });
-  completeWhere("3311 S Harrison St", (task) => task.template_key === "dispo.marketing", { answer: "yes", date: "2026-12-08" });
-  db.prepare("UPDATE deals SET access_details = ? WHERE street = ?").run("Lockbox — Code 4451, side door", "3311 S Harrison St");
+  await completeWhere("3311 S Harrison St", (task) => task.template_key === "dispo.access", { method: "Lockbox", details: "Code 4451, side door" });
+  await completeWhere("3311 S Harrison St", (task) => task.template_key === "dispo.photos", { answer: "yes", auto: true });
+  await completeWhere("3311 S Harrison St", (task) => task.template_key === "dispo.marketing", { answer: "yes", date: "2026-12-08" });
+  await run("UPDATE deals SET access_details = ? WHERE street = ?", ["Lockbox — Code 4451, side door", "3311 S Harrison St"]);
 
-  completeWhere("820 E Berry St", (task) => task.template_key === "dispo.access", { method: "Key", details: "Key with Ryan" });
-  completeWhere("820 E Berry St", (task) => task.template_key === "dispo.photos", { answer: "yes", auto: true });
-  completeWhere("820 E Berry St", (task) => task.template_key === "dispo.marketing", { answer: "yes", date: "2026-12-02" });
-  completeWhere("820 E Berry St", (task) => task.required && !task.optional && task.sort < 800);
-  completeWhere("820 E Berry St", (task) => task.template_key === "tc.appraisal", { answer: "yes", date: "2026-12-04" });
-  addReal("820 E Berry St", "EMD Receipt", "title", ["Earnest money receipt", "$1,500"]);
-  addReal("820 E Berry St", "Settlement Statement", "closing", ["Approved settlement statement"]);
+  await completeWhere("820 E Berry St", (task) => task.template_key === "dispo.access", { method: "Key", details: "Key with Ryan" });
+  await completeWhere("820 E Berry St", (task) => task.template_key === "dispo.photos", { answer: "yes", auto: true });
+  await completeWhere("820 E Berry St", (task) => task.template_key === "dispo.marketing", { answer: "yes", date: "2026-12-02" });
+  await completeWhere("820 E Berry St", (task) => task.required && !task.optional && task.sort < 800);
+  await completeWhere("820 E Berry St", (task) => task.template_key === "tc.appraisal", { answer: "yes", date: "2026-12-04" });
+  await addReal("820 E Berry St", "EMD Receipt", "title", ["Earnest money receipt", "$1,500"]);
+  await addReal("820 E Berry St", "Settlement Statement", "closing", ["Approved settlement statement"]);
 
-  completeWhere("110 W Wayne St", (task) => task.required && !task.optional);
-  completeWhere("110 W Wayne St", (task) => task.template_key === "dispo.access", { method: "Unlocked", details: "Vacant, rear door" });
-  completeWhere("110 W Wayne St", (task) => task.template_key === "dispo.photos", { answer: "yes", auto: true });
-  completeWhere("110 W Wayne St", (task) => task.template_key === "dispo.marketing", { answer: "yes", date: "2026-11-08" });
-  db.prepare("UPDATE utilities SET company = ?, call_date = ?, meters = ?, account_no = ?, turn_on = ?, turn_off = ? WHERE deal_id = ? AND kind = ?")
-    .run("City Utilities", "2026-11-02", "1", "44821", "2026-11-02", "2026-11-26", dealId("110 W Wayne St").id, "water");
-  db.prepare("UPDATE utilities SET company = ?, turn_on = ?, turn_off = ?, meters = ?, account_no = ? WHERE deal_id = ? AND kind = ?")
-    .run("AEP", "2026-11-02", "2026-11-26", "1", "190334", dealId("110 W Wayne St").id, "electric");
-  db.prepare("UPDATE utilities SET company = ?, turn_on = ?, turn_off = ?, meters = ?, account_no = ? WHERE deal_id = ? AND kind = ?")
-    .run("NIPSCO", "2026-11-02", "2026-11-26", "1", "77210", dealId("110 W Wayne St").id, "gas");
+  await completeWhere("110 W Wayne St", (task) => task.required && !task.optional);
+  await completeWhere("110 W Wayne St", (task) => task.template_key === "dispo.access", { method: "Unlocked", details: "Vacant, rear door" });
+  await completeWhere("110 W Wayne St", (task) => task.template_key === "dispo.photos", { answer: "yes", auto: true });
+  await completeWhere("110 W Wayne St", (task) => task.template_key === "dispo.marketing", { answer: "yes", date: "2026-11-08" });
+  await run("UPDATE utilities SET company = ?, call_date = ?, meters = ?, account_no = ?, turn_on = ?, turn_off = ? WHERE deal_id = ? AND kind = ?", ["City Utilities", "2026-11-02", "1", "44821", "2026-11-02", "2026-11-26", (await dealId("110 W Wayne St")).id, "water"]);
+  await run("UPDATE utilities SET company = ?, turn_on = ?, turn_off = ?, meters = ?, account_no = ? WHERE deal_id = ? AND kind = ?", ["AEP", "2026-11-02", "2026-11-26", "1", "190334", (await dealId("110 W Wayne St")).id, "electric"]);
+  await run("UPDATE utilities SET company = ?, turn_on = ?, turn_off = ?, meters = ?, account_no = ? WHERE deal_id = ? AND kind = ?", ["NIPSCO", "2026-11-02", "2026-11-26", "1", "77210", (await dealId("110 W Wayne St")).id, "gas"]);
 
-  db.prepare("INSERT INTO expenses (deal_id, label, amount_cents, incurred_on, note) VALUES (?, 'Rehab labor', 2200000, '2026-11-12', '')").run(dealId("110 W Wayne St").id);
-  db.prepare("INSERT INTO expenses (deal_id, label, amount_cents, incurred_on, note) VALUES (?, 'Insurance', 140000, '2026-11-02', '')").run(dealId("110 W Wayne St").id);
-  db.prepare("INSERT INTO expenses (deal_id, label, amount_cents, incurred_on, note) VALUES (?, 'Vendor refund', -35000, '2026-11-18', 'Refund entered as a negative')").run(dealId("110 W Wayne St").id);
-  db.prepare("INSERT INTO expenses (deal_id, label, amount_cents, incurred_on, note) VALUES (?, 'Marketing photos', 45000, '2026-12-08', '')").run(dealId("3311 S Harrison St").id);
+  await run("INSERT INTO expenses (deal_id, label, amount_cents, incurred_on, note) VALUES (?, 'Rehab labor', 2200000, '2026-11-12', '')", [(await dealId("110 W Wayne St")).id]);
+  await run("INSERT INTO expenses (deal_id, label, amount_cents, incurred_on, note) VALUES (?, 'Insurance', 140000, '2026-11-02', '')", [(await dealId("110 W Wayne St")).id]);
+  await run("INSERT INTO expenses (deal_id, label, amount_cents, incurred_on, note) VALUES (?, 'Vendor refund', -35000, '2026-11-18', 'Refund entered as a negative')", [(await dealId("110 W Wayne St")).id]);
+  await run("INSERT INTO expenses (deal_id, label, amount_cents, incurred_on, note) VALUES (?, 'Marketing photos', 45000, '2026-12-08', '')", [(await dealId("3311 S Harrison St")).id]);
 
-  db.prepare("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Buyer', 'Greenline Homes LLC', '260-555-0199', '', 'Fictional buyer')").run(dealId("3311 S Harrison St").id);
-  db.prepare("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Buyer', 'Alicia Voss', '260-555-0127', '', 'Fictional buyer')").run(dealId("820 E Berry St").id);
-  db.prepare("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Title', 'Summit Title', '260-555-0155', '', 'Fictional title company')").run(dealId("1734 Lavina St").id);
+  await run("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Buyer', 'Greenline Homes LLC', '260-555-0199', '', 'Fictional buyer')", [(await dealId("3311 S Harrison St")).id]);
+  await run("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Buyer', 'Alicia Voss', '260-555-0127', '', 'Fictional buyer')", [(await dealId("820 E Berry St")).id]);
+  await run("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Title', 'Summit Title', '260-555-0155', '', 'Fictional title company')", [(await dealId("1734 Lavina St")).id]);
 
-  db.prepare("INSERT INTO notifications (user_id, deal_id, title, body, created_at) VALUES (?, ?, ?, ?, ?)").run(
-    dakota, dealId("914 W Webster St").id, "914 W Webster St needs a photo answer",
-    "You are the Home Buying Specialist. Photos scheduled? is ready. This stays in the app.", "2026-12-17T14:00:00.000Z",
-  );
-  db.prepare("INSERT INTO notifications (user_id, deal_id, title, body, created_at) VALUES (?, ?, ?, ?, ?)").run(
-    kane, dealId("610 E Lewis St").id, "610 E Lewis St is stuck",
-    "Access or photos are missing, so it cannot go to marketing. In-app only.", "2026-12-17T14:05:00.000Z",
-  );
-  db.prepare("INSERT INTO notifications (user_id, deal_id, title, body, created_at) VALUES (?, ?, ?, ?, ?)").run(
-    rocelie, dealId("1734 Lavina St").id, "1734 Lavina St is waiting on earnest money",
-    "Title has the contract. Earnest money still needs to be sent and verified.", "2026-12-16T19:00:00.000Z",
-  );
-  db.prepare("INSERT INTO notifications (user_id, deal_id, title, body, created_at, read_at) VALUES (?, ?, ?, ?, ?, ?)").run(
-    kane, dealId("3311 S Harrison St").id, "3311 S Harrison St was marked ready to market",
-    "Access and photos were both confirmed. Recorded in the app.", "2026-12-08T15:00:00.000Z", "2026-12-08T16:00:00.000Z",
-  );
+  await run("INSERT INTO notifications (user_id, deal_id, title, body, created_at) VALUES (?, ?, ?, ?, ?)", [dakota, (await dealId("914 W Webster St")).id, "914 W Webster St needs a photo answer", "You are the Home Buying Specialist. Photos scheduled? is ready. This stays in the app.", "2026-12-17T14:00:00.000Z"]);
+  await run("INSERT INTO notifications (user_id, deal_id, title, body, created_at) VALUES (?, ?, ?, ?, ?)", [kane, (await dealId("610 E Lewis St")).id, "610 E Lewis St is stuck", "Access or photos are missing, so it cannot go to marketing. In-app only.", "2026-12-17T14:05:00.000Z"]);
+  await run("INSERT INTO notifications (user_id, deal_id, title, body, created_at) VALUES (?, ?, ?, ?, ?)", [rocelie, (await dealId("1734 Lavina St")).id, "1734 Lavina St is waiting on earnest money", "Title has the contract. Earnest money still needs to be sent and verified.", "2026-12-16T19:00:00.000Z"]);
+  await run("INSERT INTO notifications (user_id, deal_id, title, body, created_at, read_at) VALUES (?, ?, ?, ?, ?, ?)", [kane, (await dealId("3311 S Harrison St")).id, "3311 S Harrison St was marked ready to market", "Access and photos were both confirmed. Recorded in the app.", "2026-12-08T15:00:00.000Z", "2026-12-08T16:00:00.000Z"]);
 
-  for (const spec of deals) recompute(dealId(spec.street).id, { id: dakota, name: "Dakota Bailey" });
+  for (const spec of deals) await recompute((await dealId(spec.street)).id, { id: dakota, name: "Dakota Bailey" });
   return true;
 }

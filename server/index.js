@@ -1,10 +1,11 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import express from "express";
 import multer from "multer";
 import { fileURLToPath } from "node:url";
-import { dataDir, getDb } from "./db.js";
+import { asBuffer, many, one, run } from "./db.js";
 import { publicActor, actorFromRequest } from "./identity.js";
 import { CATEGORIES, PROFILE_FIELDS, SECTIONS } from "./fields.js";
 import {
@@ -54,9 +55,9 @@ function parsePayload(body) {
   }
 }
 
-export function buildApp() {
-  ensureTemplate();
-  seed();
+export async function buildApp() {
+  await ensureTemplate();
+  await seed();
   const app = express();
   app.use(express.json({ limit: "2mb" }));
   app.use((req, res, next) => {
@@ -69,71 +70,71 @@ export function buildApp() {
       next();
       return;
     }
-    req.actor = await actorFromRequest(req, getDb());
+    req.actor = await actorFromRequest(req);
     res.setHeader("Cache-Control", "private, no-store");
     next();
   }));
 
-  app.get("/api/health", (req, res) => {
-    res.json({ ok: true, name: "LTD Step-by-Step Process", externalWrites: externalWritesEnabled() });
-  });
+  app.get("/api/health", asyncRoute(async (req, res) => {
+    res.json({ ok: true, name: "LTD Step-by-Step Process", externalWrites: await externalWritesEnabled() });
+  }));
 
   app.get("/api/me", (req, res) => res.json(publicActor(req.actor)));
 
-  app.get("/api/meta", (req, res) => {
+  app.get("/api/meta", asyncRoute(async (req, res) => {
     res.json({
       sections: SECTIONS.map(([id, label]) => ({ id, label })),
       categories: CATEGORIES.map(([id, label]) => ({ id, label })),
       stages: STAGES,
       fields: PROFILE_FIELDS,
-      settings: settingsView(),
+      settings: await settingsView(),
     });
-  });
+  }));
 
-  app.get("/api/deals", (req, res) => res.json({ deals: listDeals() }));
-  app.get("/api/deals/:id", (req, res) => res.json(presentDeal(Number(req.params.id))));
+  app.get("/api/deals", asyncRoute(async (req, res) => res.json({ deals: await listDeals() })));
+  app.get("/api/deals/:id", asyncRoute(async (req, res) => res.json(await presentDeal(Number(req.params.id)))));
 
-  app.post("/api/deals", upload.single("file"), asyncRoute((req, res) => {
-    const deal = createDeal(req.body, req.file, req.actor);
+  app.post("/api/deals", upload.single("file"), asyncRoute(async (req, res) => {
+    const deal = await createDeal(req.body, req.file, req.actor);
     broadcast();
     res.status(201).json(deal);
   }));
 
-  app.patch("/api/deals/:id", asyncRoute((req, res) => {
-    const deal = updateDeal(Number(req.params.id), req.body, req.actor);
+  app.patch("/api/deals/:id", asyncRoute(async (req, res) => {
+    const deal = await updateDeal(Number(req.params.id), req.body, req.actor);
     broadcast();
     res.json(deal);
   }));
 
-  app.post("/api/deals/:id/tasks/:taskId/submit", upload.array("files", 12), asyncRoute((req, res) => {
-    const result = submitTask(Number(req.params.id), Number(req.params.taskId), req.actor, parsePayload(req.body), req.files || []);
+  app.post("/api/deals/:id/tasks/:taskId/submit", upload.array("files", 12), asyncRoute(async (req, res) => {
+    const result = await submitTask(Number(req.params.id), Number(req.params.taskId), req.actor, parsePayload(req.body), req.files || []);
     broadcast();
     res.status(result.ok ? 200 : 422).json(result);
   }));
 
-  app.post("/api/deals/:id/tasks/:taskId/override", asyncRoute((req, res) => {
-    const deal = overrideTask(Number(req.params.id), Number(req.params.taskId), req.actor, req.body?.note);
+  app.post("/api/deals/:id/tasks/:taskId/override", asyncRoute(async (req, res) => {
+    const deal = await overrideTask(Number(req.params.id), Number(req.params.taskId), req.actor, req.body?.note);
     broadcast();
     res.json(deal);
   }));
 
-  app.post("/api/deals/:id/expenses", asyncRoute((req, res) => {
-    res.status(201).json(addExpense(Number(req.params.id), req.body, req.actor));
+  app.post("/api/deals/:id/expenses", asyncRoute(async (req, res) => {
+    res.status(201).json(await addExpense(Number(req.params.id), req.body, req.actor));
   }));
 
-  app.post("/api/deals/:id/utilities", asyncRoute((req, res) => {
-    res.json(saveUtilities(Number(req.params.id), req.body?.utilities || req.body, req.actor));
+  app.post("/api/deals/:id/utilities", asyncRoute(async (req, res) => {
+    res.json(await saveUtilities(Number(req.params.id), req.body?.utilities || req.body, req.actor));
   }));
 
-  app.post("/api/deals/:id/contacts", asyncRoute((req, res) => {
-    res.status(201).json(addContact(Number(req.params.id), req.body));
+  app.post("/api/deals/:id/contacts", asyncRoute(async (req, res) => {
+    res.status(201).json(await addContact(Number(req.params.id), req.body));
   }));
 
-  app.post("/api/deals/:id/files", upload.single("file"), asyncRoute((req, res) => {
+  app.post("/api/deals/:id/files", upload.single("file"), asyncRoute(async (req, res) => {
     if (!req.file) throw httpError(400, "Choose a file.");
-    const deal = getDb().prepare("SELECT * FROM deals WHERE id = ?").get(Number(req.params.id));
+    const deal = await one("SELECT * FROM deals WHERE id = ?", [Number(req.params.id)]);
     if (!deal) throw httpError(404, "Deal not found.");
-    saveBufferFile({
+    await saveBufferFile({
       deal,
       actor: req.actor,
       buffer: req.file.buffer,
@@ -142,17 +143,17 @@ export function buildApp() {
       category: req.body.category || "contract",
       mime: req.file.mimetype,
     });
-    recompute(deal.id, req.actor);
+    await recompute(deal.id, req.actor);
     broadcast();
-    res.status(201).json(presentDeal(deal.id));
+    res.status(201).json(await presentDeal(deal.id));
   }));
 
-  app.post("/api/deals/:id/amendment", asyncRoute((req, res) => {
-    const deal = getDb().prepare("SELECT * FROM deals WHERE id = ?").get(Number(req.params.id));
+  app.post("/api/deals/:id/amendment", asyncRoute(async (req, res) => {
+    const deal = await one("SELECT * FROM deals WHERE id = ?", [Number(req.params.id)]);
     if (!deal) throw httpError(404, "Deal not found.");
-    const count = getDb().prepare("SELECT COUNT(*) AS n FROM files WHERE deal_id = ? AND doc_type LIKE 'Amendment%'").get(deal.id).n;
+    const count = Number((await one("SELECT COUNT(*)::int AS n FROM files WHERE deal_id = ? AND doc_type LIKE 'Amendment%'", [deal.id])).n);
     const docType = `Amendment #${count + 1} to Purchase Agreement`;
-    saveBufferFile({
+    await saveBufferFile({
       deal,
       actor: req.actor,
       buffer: Buffer.from(`Amendment ${count + 1} for ${deal.street}\n`),
@@ -162,50 +163,65 @@ export function buildApp() {
       mime: "text/plain",
     });
     broadcast();
-    res.status(201).json(presentDeal(deal.id));
+    res.status(201).json(await presentDeal(deal.id));
   }));
 
-  app.get("/api/deals/:id/zip", (req, res) => {
-    const deal = getDb().prepare("SELECT * FROM deals WHERE id = ?").get(Number(req.params.id));
+  app.get("/api/deals/:id/zip", asyncRoute(async (req, res) => {
+    const deal = await one("SELECT * FROM deals WHERE id = ?", [Number(req.params.id)]);
     if (!deal) return res.status(404).json({ error: "Deal not found." });
-    const folder = path.join(dataDir(), "uploads", String(deal.id));
-    if (!fs.existsSync(folder)) return res.status(404).json({ error: "This deal has no files yet." });
-    const zipPath = path.join(dataDir(), `deal-${deal.id}.zip`);
-    const result = spawnSync("zip", ["-r", "-q", zipPath, "."], { cwd: folder });
-    if (result.status !== 0) return res.status(500).json({ error: "Could not build the zip." });
-    res.download(zipPath, `${deal.street} Property Folder.zip`, () => fs.rmSync(zipPath, { force: true }));
-  });
+    const files = await many("SELECT display_name, content FROM files WHERE deal_id = ?", [deal.id]);
+    if (!files.length) return res.status(404).json({ error: "This deal has no files yet." });
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ltd-zip-"));
+    const zipPath = path.join(os.tmpdir(), `ltd-deal-${deal.id}-${Date.now()}.zip`);
+    try {
+      const used = new Set();
+      for (const file of files) {
+        let name = String(file.display_name || "file").replace(/[\\/]/g, "-");
+        while (used.has(name)) name = `copy-${name}`;
+        used.add(name);
+        fs.writeFileSync(path.join(folder, name), asBuffer(file.content));
+      }
+      const result = spawnSync("zip", ["-r", "-q", zipPath, "."], { cwd: folder });
+      if (result.status !== 0) return res.status(500).json({ error: "Could not build the zip." });
+      res.download(zipPath, `${deal.street} Property Folder.zip`, () => {
+        fs.rmSync(zipPath, { force: true });
+        fs.rmSync(folder, { recursive: true, force: true });
+      });
+    } catch (error) {
+      fs.rmSync(zipPath, { force: true });
+      fs.rmSync(folder, { recursive: true, force: true });
+      throw error;
+    }
+  }));
 
-  app.get("/api/files/:id", (req, res) => {
-    const file = getDb().prepare("SELECT * FROM files WHERE id = ?").get(Number(req.params.id));
-    if (!file) return res.status(404).json({ error: "File not found." });
-    const full = path.join(dataDir(), file.rel_path);
-    if (!fs.existsSync(full)) return res.status(404).json({ error: "File missing on disk." });
+  app.get("/api/files/:id", asyncRoute(async (req, res) => {
+    const file = await one("SELECT display_name, mime, content FROM files WHERE id = ?", [Number(req.params.id)]);
+    if (!file?.content) return res.status(404).json({ error: "File not found." });
     res.setHeader("Content-Type", file.mime || "application/octet-stream");
-    res.setHeader("Content-Disposition", `inline; filename="${file.display_name.replace(/"/g, "")}"`);
-    fs.createReadStream(full).pipe(res);
-  });
+    res.setHeader("Content-Disposition", `inline; filename="${String(file.display_name).replace(/"/g, "")}"`);
+    res.send(asBuffer(file.content));
+  }));
 
-  app.get("/api/tasks/mine", (req, res) => res.json(myTasks(req.actor.id)));
-  app.get("/api/portal/:token", (req, res) => res.json(taskByToken(req.params.token)));
+  app.get("/api/tasks/mine", asyncRoute(async (req, res) => res.json(await myTasks(req.actor.id))));
+  app.get("/api/portal/:token", asyncRoute(async (req, res) => res.json(await taskByToken(req.params.token))));
 
-  app.get("/api/notifications", (req, res) => {
+  app.get("/api/notifications", asyncRoute(async (req, res) => {
     const me = req.actor;
     const rows = me.role === "manager"
-      ? getDb().prepare(`
+      ? await many(`
         SELECT notifications.*, users.name AS recipient, deals.street
         FROM notifications
         LEFT JOIN users ON users.id = notifications.user_id
         LEFT JOIN deals ON deals.id = notifications.deal_id
         ORDER BY notifications.id DESC LIMIT 40
-      `).all()
-      : getDb().prepare(`
+      `, [])
+      : await many(`
         SELECT notifications.*, users.name AS recipient, deals.street
         FROM notifications
         LEFT JOIN users ON users.id = notifications.user_id
         LEFT JOIN deals ON deals.id = notifications.deal_id
         WHERE notifications.user_id = ? ORDER BY notifications.id DESC LIMIT 40
-      `).all(me.id);
+      `, [me.id]);
     res.json({
       notifications: rows.map((row) => ({
         id: row.id,
@@ -218,103 +234,93 @@ export function buildApp() {
         read: !!row.read_at,
       })),
     });
-  });
+  }));
 
-  app.post("/api/notifications/:id/read", (req, res) => {
-    getDb().prepare("UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE id = ?").run(new Date().toISOString(), Number(req.params.id));
+  app.post("/api/notifications/:id/read", asyncRoute(async (req, res) => {
+    await run("UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE id = ?", [new Date().toISOString(), Number(req.params.id)]);
     res.json({ ok: true });
-  });
+  }));
 
-  app.get("/api/template", (req, res) => {
+  app.get("/api/template", asyncRoute(async (req, res) => {
+    const tasks = await templateRows();
     res.json({
-      tasks: templateRows().map((task) => ({
+      tasks: tasks.map((task) => ({
         ...task,
         config: JSON.parse(task.config || "{}"),
       })),
     });
-  });
+  }));
 
-  app.patch("/api/template/:id", (req, res, next) => {
-    try {
+  app.patch("/api/template/:id", asyncRoute(async (req, res) => {
     if (req.actor.role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
-    const current = getDb().prepare("SELECT * FROM template_tasks WHERE id = ?").get(Number(req.params.id));
+    const current = await one("SELECT * FROM template_tasks WHERE id = ?", [Number(req.params.id)]);
     if (!current) throw httpError(404, "Template step not found.");
     const title = req.body.title ?? current.title;
     const instructions = req.body.instructions ?? current.instructions;
     const required = req.body.required === undefined ? current.required : req.body.required ? 1 : 0;
     const optional = required ? 0 : current.optional;
-    getDb().prepare("UPDATE template_tasks SET title = ?, instructions = ?, required = ?, optional = ? WHERE id = ?")
-      .run(title, instructions, required, optional, current.id);
+    await run("UPDATE template_tasks SET title = ?, instructions = ?, required = ?, optional = ? WHERE id = ?", [title, instructions, required, optional, current.id]);
     res.json({ ok: true });
-    } catch (error) { next(error); }
-  });
+  }));
 
-  app.post("/api/template/:id/move", (req, res, next) => {
-    try {
+  app.post("/api/template/:id/move", asyncRoute(async (req, res) => {
     if (req.actor.role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
-    const current = getDb().prepare("SELECT * FROM template_tasks WHERE id = ?").get(Number(req.params.id));
+    const current = await one("SELECT * FROM template_tasks WHERE id = ?", [Number(req.params.id)]);
     if (!current) throw httpError(404, "Template step not found.");
     const direction = req.body.direction === "up" ? -1 : 1;
-    const sibling = getDb().prepare(`
+    const sibling = await one(`
       SELECT * FROM template_tasks WHERE stage = ? AND sort ${direction < 0 ? "<" : ">"} ? ORDER BY sort ${direction < 0 ? "DESC" : "ASC"} LIMIT 1
-    `).get(current.stage, current.sort);
+    `, [current.stage, current.sort]);
     if (sibling) {
-      getDb().prepare("UPDATE template_tasks SET sort = ? WHERE id = ?").run(sibling.sort, current.id);
-      getDb().prepare("UPDATE template_tasks SET sort = ? WHERE id = ?").run(current.sort, sibling.id);
+      await run("UPDATE template_tasks SET sort = ? WHERE id = ?", [sibling.sort, current.id]);
+      await run("UPDATE template_tasks SET sort = ? WHERE id = ?", [current.sort, sibling.id]);
     }
     res.json({ ok: true });
-    } catch (error) { next(error); }
-  });
+  }));
 
-  app.post("/api/template", (req, res, next) => {
-    try {
+  app.post("/api/template", asyncRoute(async (req, res) => {
     if (req.actor.role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
     const stage = req.body.stage || "dispo";
-    const max = getDb().prepare("SELECT COALESCE(MAX(sort), 0) AS n FROM template_tasks WHERE stage = ?").get(stage).n;
+    const max = Number((await one("SELECT COALESCE(MAX(sort), 0)::int AS n FROM template_tasks WHERE stage = ?", [stage])).n);
     const key = `custom.${Date.now()}`;
     const config = req.body.gate === "upload"
       ? { file: { label: req.body.docType || "Document", docType: req.body.docType || "Document", category: req.body.category || "dispo", require: true } }
       : { fields: [{ key: "answer", type: "yesno", label: req.body.question || req.body.title || "Done?" }] };
-    getDb().prepare(`
+    await run(`
       INSERT INTO template_tasks (
         template_key, stage, phase, sort, title, instructions, gate, config, required, optional, branch,
         parallel, skip_dispo, unlock_with, category, doc_type
       ) VALUES (?, ?, ?, ?, ?, ?, 'form', ?, 1, 0, 'all', NULL, ?, NULL, ?, ?)
-    `).run(
+    `, [
       key, stage, req.body.phase || "Custom", max + 5, req.body.title || "New step",
       req.body.instructions || "Added from the workflow builder.", JSON.stringify(config),
       stage === "tc" ? 1 : 0, req.body.category || "dispo", req.body.docType || null,
-    );
+    ]);
     res.status(201).json({ ok: true });
-    } catch (error) { next(error); }
-  });
+  }));
 
-  app.get("/api/settings", (req, res) => res.json(settingsView()));
-  app.put("/api/settings", (req, res, next) => {
-    try {
-      if (req.actor.role !== "manager") throw httpError(403, "Only a manager can change write settings.");
-      setExternalWrites(!!req.body.externalWrites);
-      res.json(settingsView());
-    } catch (error) {
-      next(error);
-    }
-  });
+  app.get("/api/settings", asyncRoute(async (req, res) => res.json(await settingsView())));
+  app.put("/api/settings", asyncRoute(async (req, res) => {
+    if (req.actor.role !== "manager") throw httpError(403, "Only a manager can change write settings.");
+    await setExternalWrites(!!req.body.externalWrites);
+    res.json(await settingsView());
+  }));
 
-  const blockedWrite = (res) => {
+  const blockedWrite = async (res) => {
     try {
-      assertNoLiveWrite();
+      await assertNoLiveWrite();
     } catch (error) {
       res.json({ ok: false, blocked: true, error: error.message });
     }
   };
-  app.post("/api/integrations/drive-sync", (_req, res) => blockedWrite(res));
-  app.post("/api/integrations/sheet-write", (_req, res) => blockedWrite(res));
+  app.post("/api/integrations/drive-sync", asyncRoute(async (_req, res) => blockedWrite(res)));
+  app.post("/api/integrations/sheet-write", asyncRoute(async (_req, res) => blockedWrite(res)));
 
-  app.get("/api/export/inbox.csv", (req, res) => {
+  app.get("/api/export/inbox.csv", asyncRoute(async (req, res) => {
     res.setHeader("Content-Type", "text/csv");
     res.setHeader("Content-Disposition", "attachment; filename=\"new-contracts-inbox.csv\"");
-    res.send(inboxCsv());
-  });
+    res.send(await inboxCsv());
+  }));
 
   app.get("/api/events", (req, res) => {
     res.setHeader("Content-Type", "text/event-stream");
@@ -338,14 +344,18 @@ export function buildApp() {
   return app;
 }
 
-export function start(port = process.env.PORT || 8787) {
-  const app = buildApp();
+export async function start(port = process.env.PORT || 8787) {
+  const app = await buildApp();
   return app.listen(port, "0.0.0.0");
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const port = Number(process.env.PORT || 8787);
-  start(port);
-  console.log(`LTD Step-by-Step Process listening on ${port}`);
+  start(port).then(() => {
+    console.log(`LTD Step-by-Step Process listening on ${port}`);
+  }).catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
 }
