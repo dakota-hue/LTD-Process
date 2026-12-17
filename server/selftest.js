@@ -27,7 +27,11 @@ const health = await fetch(`${base}/api/health`).then((res) => res.json());
 assert(health.ok && health.externalWrites === false, "health and writes off");
 
 const me = await fetch(`${base}/api/me`).then((res) => res.json());
-assert(me.name === "Dakota Bailey" && me.role === "manager", "preview identity is Dakota");
+assert(me.name === "Dev Viewer" && me.email === "dev@example.com" && me.role === "team", "signed-in viewer is the local desk user");
+const spoofed = await fetch(`${base}/api/me`, {
+  headers: { "x-grok-user-email": "dakota@selltoltd.com", "x-user-email": "attacker@example.com" },
+}).then((res) => res.json());
+assert(spoofed.email === "dev@example.com" && spoofed.role === "team", "email headers do not choose the caller");
 
 const { deals } = await fetch(`${base}/api/deals`).then((res) => res.json());
 assert(deals.length === 8, "eight demo deals");
@@ -63,8 +67,12 @@ const wayneFull = await fetch(`${base}/api/deals/${wayne.id}`).then((res) => res
 assert(wayneFull.profit === 20000, "projected net is sold − all-in − 3000");
 assert(wayneFull.durations.leadToUc === 8 && wayneFull.durations.listedToSold === 16, "day counts");
 
+const webster = deals.find((deal) => deal.street === "914 W Webster St");
+const websterFull = await fetch(`${base}/api/deals/${webster.id}`).then((res) => res.json());
+const websterPhotos = websterFull.tasks.find((task) => task.key === "acq.photos");
+assert(websterPhotos?.assigneeName === "Dakota Bailey", "Dakota has the Webster photos task");
 const mine = await fetch(`${base}/api/tasks/mine`).then((res) => res.json());
-assert(mine.mine.some((task) => task.street === "914 W Webster St"), "Dakota has the Webster photos task");
+assert(Array.isArray(mine.mine) && mine.team.some((task) => task.street === "914 W Webster St"), "task list loads for the signed-in viewer");
 
 const crescent = deals.find((deal) => deal.street === "2408 Crescent Ave");
 const crescentFull = await fetch(`${base}/api/deals/${crescent.id}`).then((res) => res.json());

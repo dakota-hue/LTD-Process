@@ -41,10 +41,6 @@ function broadcast() {
   for (const res of listeners) res.write("event: update\ndata: {}\n\n");
 }
 
-function actor(req) {
-  return actorFromRequest(req, getDb());
-}
-
 function asyncRoute(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 }
@@ -68,11 +64,21 @@ export function buildApp() {
     next();
   });
 
+  app.use(asyncRoute(async (req, res, next) => {
+    if (!req.path.startsWith("/api/") || req.path === "/api/health" || req.path.startsWith("/api/portal/")) {
+      next();
+      return;
+    }
+    req.actor = await actorFromRequest(req, getDb());
+    res.setHeader("Cache-Control", "private, no-store");
+    next();
+  }));
+
   app.get("/api/health", (req, res) => {
     res.json({ ok: true, name: "LTD Step-by-Step Process", externalWrites: externalWritesEnabled() });
   });
 
-  app.get("/api/me", (req, res) => res.json(publicActor(actor(req))));
+  app.get("/api/me", (req, res) => res.json(publicActor(req.actor)));
 
   app.get("/api/meta", (req, res) => {
     res.json({
@@ -88,35 +94,35 @@ export function buildApp() {
   app.get("/api/deals/:id", (req, res) => res.json(presentDeal(Number(req.params.id))));
 
   app.post("/api/deals", upload.single("file"), asyncRoute((req, res) => {
-    const deal = createDeal(req.body, req.file, actor(req));
+    const deal = createDeal(req.body, req.file, req.actor);
     broadcast();
     res.status(201).json(deal);
   }));
 
   app.patch("/api/deals/:id", asyncRoute((req, res) => {
-    const deal = updateDeal(Number(req.params.id), req.body, actor(req));
+    const deal = updateDeal(Number(req.params.id), req.body, req.actor);
     broadcast();
     res.json(deal);
   }));
 
   app.post("/api/deals/:id/tasks/:taskId/submit", upload.array("files", 12), asyncRoute((req, res) => {
-    const result = submitTask(Number(req.params.id), Number(req.params.taskId), actor(req), parsePayload(req.body), req.files || []);
+    const result = submitTask(Number(req.params.id), Number(req.params.taskId), req.actor, parsePayload(req.body), req.files || []);
     broadcast();
     res.status(result.ok ? 200 : 422).json(result);
   }));
 
   app.post("/api/deals/:id/tasks/:taskId/override", asyncRoute((req, res) => {
-    const deal = overrideTask(Number(req.params.id), Number(req.params.taskId), actor(req), req.body?.note);
+    const deal = overrideTask(Number(req.params.id), Number(req.params.taskId), req.actor, req.body?.note);
     broadcast();
     res.json(deal);
   }));
 
   app.post("/api/deals/:id/expenses", asyncRoute((req, res) => {
-    res.status(201).json(addExpense(Number(req.params.id), req.body, actor(req)));
+    res.status(201).json(addExpense(Number(req.params.id), req.body, req.actor));
   }));
 
   app.post("/api/deals/:id/utilities", asyncRoute((req, res) => {
-    res.json(saveUtilities(Number(req.params.id), req.body?.utilities || req.body, actor(req)));
+    res.json(saveUtilities(Number(req.params.id), req.body?.utilities || req.body, req.actor));
   }));
 
   app.post("/api/deals/:id/contacts", asyncRoute((req, res) => {
@@ -129,14 +135,14 @@ export function buildApp() {
     if (!deal) throw httpError(404, "Deal not found.");
     saveBufferFile({
       deal,
-      actor: actor(req),
+      actor: req.actor,
       buffer: req.file.buffer,
       originalName: req.file.originalname,
       docType: req.body.docType || "Document",
       category: req.body.category || "contract",
       mime: req.file.mimetype,
     });
-    recompute(deal.id, actor(req));
+    recompute(deal.id, req.actor);
     broadcast();
     res.status(201).json(presentDeal(deal.id));
   }));
@@ -148,7 +154,7 @@ export function buildApp() {
     const docType = `Amendment #${count + 1} to Purchase Agreement`;
     saveBufferFile({
       deal,
-      actor: actor(req),
+      actor: req.actor,
       buffer: Buffer.from(`Amendment ${count + 1} for ${deal.street}\n`),
       originalName: "amendment.txt",
       docType,
@@ -180,11 +186,11 @@ export function buildApp() {
     fs.createReadStream(full).pipe(res);
   });
 
-  app.get("/api/tasks/mine", (req, res) => res.json(myTasks(actor(req).id)));
+  app.get("/api/tasks/mine", (req, res) => res.json(myTasks(req.actor.id)));
   app.get("/api/portal/:token", (req, res) => res.json(taskByToken(req.params.token)));
 
   app.get("/api/notifications", (req, res) => {
-    const me = actor(req);
+    const me = req.actor;
     const rows = me.role === "manager"
       ? getDb().prepare(`
         SELECT notifications.*, users.name AS recipient, deals.street
@@ -230,7 +236,7 @@ export function buildApp() {
 
   app.patch("/api/template/:id", (req, res, next) => {
     try {
-    if (actor(req).role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
+    if (req.actor.role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
     const current = getDb().prepare("SELECT * FROM template_tasks WHERE id = ?").get(Number(req.params.id));
     if (!current) throw httpError(404, "Template step not found.");
     const title = req.body.title ?? current.title;
@@ -245,7 +251,7 @@ export function buildApp() {
 
   app.post("/api/template/:id/move", (req, res, next) => {
     try {
-    if (actor(req).role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
+    if (req.actor.role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
     const current = getDb().prepare("SELECT * FROM template_tasks WHERE id = ?").get(Number(req.params.id));
     if (!current) throw httpError(404, "Template step not found.");
     const direction = req.body.direction === "up" ? -1 : 1;
@@ -262,7 +268,7 @@ export function buildApp() {
 
   app.post("/api/template", (req, res, next) => {
     try {
-    if (actor(req).role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
+    if (req.actor.role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
     const stage = req.body.stage || "dispo";
     const max = getDb().prepare("SELECT COALESCE(MAX(sort), 0) AS n FROM template_tasks WHERE stage = ?").get(stage).n;
     const key = `custom.${Date.now()}`;
@@ -286,7 +292,7 @@ export function buildApp() {
   app.get("/api/settings", (req, res) => res.json(settingsView()));
   app.put("/api/settings", (req, res, next) => {
     try {
-      if (actor(req).role !== "manager") throw httpError(403, "Only a manager can change write settings.");
+      if (req.actor.role !== "manager") throw httpError(403, "Only a manager can change write settings.");
       setExternalWrites(!!req.body.externalWrites);
       res.json(settingsView());
     } catch (error) {

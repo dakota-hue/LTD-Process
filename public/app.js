@@ -97,20 +97,47 @@ function bind() {
   wireDrop();
 }
 
-async function boot() {
+async function loadSession() {
   const [me, meta, notes] = await Promise.all([api("/api/me"), api("/api/meta"), api("/api/notifications")]);
   state.me = me.data;
   state.meta = meta.data;
   state.unread = notes.data.notifications.filter((note) => !note.read).length;
+}
+
+function showSignedOut(error) {
+  app.innerHTML = `<main class="page"><div class="panel workspace"><h2>Sign in to open the deal desk.</h2><p>${esc(error.message)}</p></div></main>`;
+}
+
+async function boot() {
   state.route = routeFromHash();
-  await render();
-  window.addEventListener("hashchange", async () => { state.route = routeFromHash(); state.portalFiles = []; await render(); });
-  const stream = new EventSource("/api/events");
-  stream.addEventListener("update", () => {
-    const tag = document.activeElement?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    render();
+  window.addEventListener("hashchange", async () => {
+    state.route = routeFromHash();
+    state.portalFiles = [];
+    if (state.route.name !== "portal" && !state.me) {
+      try {
+        await loadSession();
+      } catch (error) {
+        showSignedOut(error);
+        return;
+      }
+    }
+    await render();
   });
+  if (state.route.name !== "portal") {
+    try {
+      await loadSession();
+    } catch (error) {
+      showSignedOut(error);
+      return;
+    }
+    const stream = new EventSource("/api/events");
+    stream.addEventListener("update", () => {
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      render();
+    });
+  }
+  await render();
 }
 
 async function render() {
