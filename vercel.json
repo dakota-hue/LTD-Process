@@ -5,14 +5,14 @@
       "source": "/api/:path*",
       "destination": "/api/index?__ltd_path=:path*",
       "transforms": [
-        { "type": "request.path", "op": "set", "args": "/api/$path" }
+        { "type": "request.path", "op": "set", "args": "/api/:path*" }
       ]
     },
     {
       "source": "/task/:path*",
       "destination": "/api/index?__ltd_path=/task/:path*",
       "transforms": [
-        { "type": "request.path", "op": "set", "args": "/task/$path" }
+        { "type": "request.path", "op": "set", "args": "/task/:path*" }
       ]
     }
   ]
