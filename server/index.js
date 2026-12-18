@@ -72,7 +72,7 @@ export async function buildApp() {
 
   app.use(asyncRoute(async (req, res, next) => {
     const routePath = req.path.toLowerCase();
-    if (!routePath.startsWith("/api/") || routePath === "/api/health" || routePath.startsWith("/api/portal/") || routePath.startsWith("/api/task/")) {
+    if (!routePath.startsWith("/api/") || routePath === "/api/health") {
       next();
       return;
     }
@@ -219,10 +219,13 @@ export async function buildApp() {
   }));
 
   app.get("/api/files/:id", asyncRoute(async (req, res) => {
-    const file = await one("SELECT display_name, mime, content FROM files WHERE id = ?", [Number(req.params.id)]);
+    const file = await one("SELECT display_name, content FROM files WHERE id = ?", [Number(req.params.id)]);
     if (!file?.content) return res.status(404).json({ error: "File not found." });
-    res.setHeader("Content-Type", file.mime || "application/octet-stream");
-    res.setHeader("Content-Disposition", `inline; filename="${String(file.display_name).replace(/"/g, "")}"`);
+    const name = String(file.display_name || "file").replace(/["\r\n]/g, "");
+    const ext = name.split(".").pop()?.toLowerCase();
+    const types = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
+    res.setHeader("Content-Type", types[ext] || "application/octet-stream");
+    res.setHeader("Content-Disposition", `attachment; filename="${name}"`);
     res.send(asBuffer(file.content));
   }));
 
@@ -261,6 +264,11 @@ export async function buildApp() {
   }));
 
   app.post("/api/notifications/:id/read", asyncRoute(async (req, res) => {
+    const row = await one("SELECT user_id FROM notifications WHERE id = ?", [Number(req.params.id)]);
+    if (!row) throw httpError(404, "Notice not found.");
+    if (req.actor.role !== "manager" && row.user_id !== req.actor.id) {
+      throw httpError(403, "You can only mark your own notices read.");
+    }
     await run("UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE id = ?", [new Date().toISOString(), Number(req.params.id)]);
     res.json({ ok: true });
   }));
