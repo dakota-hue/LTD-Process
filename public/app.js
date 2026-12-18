@@ -1,5 +1,5 @@
 const app = document.querySelector("#app");
-const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", taskRep: "Dakota", deal: null, toast: "" };
+const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "" };
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const money = (value) => (value === null || value === undefined || value === "" ? "" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(value)));
@@ -9,8 +9,6 @@ function currentRoute() {
   if (match) return { name: "share", token: decodeURIComponent(match[1]) };
   const parts = (location.hash.replace(/^#/, "") || "/").split("/").filter(Boolean);
   if (!parts.length || parts[0] === "acquisitions") return { name: "board" };
-  if (parts[0] === "new") return { name: "new" };
-  if (parts[0] === "tasks") return { name: "tasks" };
   if (parts[0] === "d" && parts[1]) return { name: "deal", id: parts[1] };
   return { name: "board" };
 }
@@ -49,11 +47,6 @@ function toast(message) {
 }
 
 function shell(body, share = false) {
-  const nav = [
-    ["/#/", "Acquisitions", "board"],
-    ["/#/new", "New Contract", "new"],
-    ["/#/tasks", "My Tasks", "tasks"],
-  ];
   app.innerHTML = `
     <header class="top">
       <div class="top-inner">
@@ -61,7 +54,7 @@ function shell(body, share = false) {
           <img src="/brand/white-ltd-logo.png" alt="LTD Property Group" />
           <span>LTD Process</span>
         </a>
-        ${share ? "" : `<nav class="nav">${nav.map(([href, label, name]) => `<a class="${state.route.name === name ? "active" : ""}" href="${href}">${label}</a>`).join("")}</nav>`}
+        ${share ? "" : `<nav class="nav"><a class="${state.route.name === "board" ? "active" : ""}" href="/#/">Acquisitions</a></nav>`}
       </div>
     </header>
     <main class="wrap">${body}</main>
@@ -69,10 +62,8 @@ function shell(body, share = false) {
   document.querySelectorAll("[data-copy]").forEach((button) => button.addEventListener("click", () => copyLink(button.dataset.copy)));
   document.querySelectorAll("[data-filter]").forEach((button) => button.addEventListener("click", () => { state.filter = button.dataset.filter; render(); }));
   document.querySelectorAll("[data-rep]").forEach((select) => select.addEventListener("change", () => { state.rep = select.value; render(); }));
-  document.querySelectorAll("form[data-form]").forEach((form) => form.addEventListener("submit", onSubmit));
   document.querySelectorAll("[data-choice]").forEach((button) => button.addEventListener("click", onChoice));
   document.querySelectorAll("[data-send]").forEach((button) => button.addEventListener("click", markSent));
-  document.querySelectorAll("[data-task-rep]").forEach((select) => select.addEventListener("change", () => { state.taskRep = select.value; render(); }));
   wireDrops();
 }
 
@@ -125,7 +116,6 @@ function renderBoard() {
         <h1>Acquisitions</h1>
         <p class="sub">Complete the 3 required items on each signed contract before handing off to TC.</p>
       </div>
-      <a class="primary" href="/#/new">+ New Contract</a>
     </div>
     <h2 class="dept">ACQ</h2>
     <span class="dept-bar"></span>
@@ -134,24 +124,6 @@ function renderBoard() {
       <select class="pill" data-rep>${reps.map((rep) => `<option value="${esc(rep)}" ${rep === state.rep ? "selected" : ""}>${rep === "all" ? "All reps" : esc(rep)}</option>`).join("")}</select>
     </div>
     ${deals.length ? `<div class="grid">${deals.map(dealCard).join("")}</div>` : `<p class="empty">No acquisitions files in this view.</p>`}
-  `);
-}
-
-function renderNew() {
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Indiana/Indianapolis" }).format(new Date());
-  shell(`
-    <form class="form-card center" data-form="new">
-      <div>
-        <h1>New Contract</h1>
-        <p class="sub">Contract signed in LTD AutoDoc. This opens the acquisitions checklist.</p>
-      </div>
-      <label>Property address<input name="street" required placeholder="1825 Main St" /></label>
-      <label>Acquisitions rep<select name="hbsName" required><option value="">Choose a rep</option>${state.reps.map((rep) => `<option>${esc(rep)}</option>`).join("")}</select></label>
-      <label>Purchase price<input name="purchasePrice" inputmode="decimal" placeholder="Optional" /></label>
-      <label>Contract date<input name="dateUc" type="date" value="${today}" /></label>
-      <label>Signed purchase agreement<input name="file" type="file" /></label>
-      <button class="primary" type="submit">Create acquisitions file</button>
-    </form>
   `);
 }
 
@@ -216,16 +188,6 @@ function renderShare() {
   shell(`<div class="wide">${state.deal ? checklist(state.deal, true) : `<p class="empty">This rep link is not on a deal.</p>`}</div>`, true);
 }
 
-function renderTasks() {
-  const reps = state.reps.length ? state.reps : [...new Set(state.deals.map((deal) => deal.rep))];
-  const mine = state.deals.filter((deal) => deal.rep === state.taskRep && !deal.sent && deal.complete < 3);
-  shell(`
-    <div class="page-head"><div><h1>My Tasks</h1><p class="sub">Open acquisitions files that still need items.</p></div></div>
-    <div class="filters"><select class="pill" data-task-rep>${reps.map((rep) => `<option ${rep === state.taskRep ? "selected" : ""}>${esc(rep)}</option>`).join("")}</select></div>
-    <div class="task-list">${mine.length ? mine.map(dealCard).join("") : `<p class="empty">${esc(state.taskRep)} has no open acquisitions items.</p>`}</div>
-  `);
-}
-
 function renderError(error) {
   app.innerHTML = `<main class="wrap"><div class="form-card"><h1>The deal desk did not open.</h1><p>${esc(error.message)}</p></div></main>`;
 }
@@ -245,8 +207,6 @@ async function render() {
       return renderShare();
     }
     if (!state.deals.length) await loadBoard();
-    if (state.route.name === "new") return renderNew();
-    if (state.route.name === "tasks") return renderTasks();
     if (state.route.name === "deal") {
       const { data } = await api(`/api/deals/${state.route.id}`);
       state.deal = data;
@@ -324,17 +284,6 @@ function wireDrops() {
 
 async function sendFile(input, file) {
   await saveStep(input.dataset.deal, input.dataset.file, input.dataset.key, {}, file, input.dataset.share === "1");
-}
-
-async function onSubmit(event) {
-  event.preventDefault();
-  const form = event.currentTarget;
-  if (form.dataset.form !== "new") return;
-  const body = new FormData(form);
-  const { data } = await api("/api/deals", { method: "POST", body });
-  state.deals.unshift(data);
-  toast("Acquisitions file opened");
-  location.hash = `#/d/${data.id}`;
 }
 
 async function markSent(event) {
