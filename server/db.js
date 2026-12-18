@@ -27,11 +27,76 @@ function bind(text, params) {
   return { text: text.replace(/\?/g, () => `$${++index}`), values };
 }
 
+function postgresPool() {
+  if (!cache.dbPool) {
+    cache.dbPool = new pg.Pool({
+      connectionString: databaseUrl,
+      max: 5,
+      connectionTimeoutMillis: 8000,
+      idleTimeoutMillis: 10000,
+      query_timeout: 8000,
+      statement_timeout: 8000,
+    });
+    // An idle client error is emitted on the pool. With no listener, Node exits.
+    cache.dbPool.on("error", (error) => {
+      console.error("postgres pool error", error);
+    });
+  }
+  return cache.dbPool;
+}
+
+// Build-time migrate can be skipped when DATABASE_URL is not ready yet.
+// Apply the same files once at runtime, and never let a lock or a bad
+// statement stop the process from answering.
+function ensureSchema() {
+  cache.dbSchema ??= migratePostgres().catch((error) => {
+    cache.dbSchemaFailed = true;
+    console.error("postgres migration failed", error);
+  });
+  return cache.dbSchema;
+}
+
+async function migratePostgres() {
+  const client = new pg.Client({
+    connectionString: process.env.DATABASE_URL_UNPOOLED?.trim() || databaseUrl,
+    connectionTimeoutMillis: 8000,
+    query_timeout: 8000,
+    statement_timeout: 8000,
+  });
+  await client.connect();
+  try {
+    await client.query("set lock_timeout = '8s'");
+    await client.query("select pg_advisory_lock(7272741)");
+    await client.query(
+      "create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())",
+    );
+    const done = new Set((await client.query("select name from schema_migrations")).rows.map((row) => row.name));
+    const files = (await readdir(migrationsDir).catch(() => [])).filter((file) => file.endsWith(".sql")).sort();
+    for (const file of files.filter((name) => !done.has(name))) {
+      const migration = await readFile(path.join(migrationsDir, file), "utf8");
+      try {
+        await client.query("begin");
+        await client.query(migration);
+        await client.query("insert into schema_migrations (name) values ($1) on conflict (name) do nothing", [file]);
+        await client.query("commit");
+        console.log(`migrate: applied ${file}`);
+      } catch (error) {
+        await client.query("rollback").catch(() => undefined);
+        console.error(`migrate: skipped ${file}`, error);
+        break;
+      }
+    }
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
 export async function sql(text, params = []) {
   const bound = bind(text, params);
   if (databaseUrl !== "") {
-    cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
-    return (await cache.dbPool.query(bound.text, bound.values)).rows;
+    await ensureSchema();
+    if (cache.dbSchemaFailed) throw new Error("Database is not reachable.");
+    return (await postgresPool().query(bound.text, bound.values)).rows;
   }
   const building = process.env.npm_lifecycle_event === "build" || process.env.NEXT_PHASE === "phase-production-build";
   if (published && !building) {

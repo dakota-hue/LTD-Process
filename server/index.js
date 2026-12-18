@@ -463,6 +463,5 @@ if (isMain) {
     console.log(`LTD Step-by-Step Process listening on ${port}`);
   }).catch((error) => {
     console.error(error);
-    process.exit(1);
   });
 }
