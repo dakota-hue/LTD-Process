@@ -18,10 +18,26 @@ function routeFromHash() {
 }
 
 async function api(url, options = {}) {
-  const res = await fetch(url, options);
+  const res = await fetch(url, { credentials: "same-origin", ...options });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
-  if (!res.ok && res.status !== 422) throw new Error(data.error || "Request failed");
+  if (text.includes("/__cursor/sign-in")) {
+    location.assign("/__cursor/sign-in?return_to=%2F");
+    return new Promise(() => {});
+  }
+  const trimmed = text.trim();
+  const looksJson = trimmed.startsWith("{") || trimmed.startsWith("[");
+  if (!looksJson) {
+    const snippet = trimmed.replace(/\s+/g, " ").slice(0, 140);
+    throw new Error(`Request failed (${res.status}). ${snippet || "Empty response."}`);
+  }
+  let data;
+  try {
+    data = JSON.parse(trimmed);
+  } catch {
+    const snippet = trimmed.replace(/\s+/g, " ").slice(0, 140);
+    throw new Error(`Request failed (${res.status}). ${snippet}`);
+  }
+  if (!res.ok && res.status !== 422) throw new Error(data.error || `Request failed (${res.status}).`);
   return { status: res.status, data };
 }
 
@@ -105,7 +121,7 @@ async function loadSession() {
 }
 
 function showSignedOut(error) {
-  app.innerHTML = `<main class="page"><div class="panel workspace"><h2>Sign in to open the deal desk.</h2><p>${esc(error.message)}</p></div></main>`;
+  app.innerHTML = `<main class="page"><div class="panel workspace"><h2>The deal desk did not open.</h2><p>${esc(error.message)}</p></div></main>`;
 }
 
 async function boot() {
@@ -739,9 +755,7 @@ async function onSubmit(event) {
       const body = new FormData();
       body.set("payload", JSON.stringify(payload));
       for (const file of state.portalFiles) body.append("files", file);
-      const res = await fetch(`/api/deals/${form.dataset.id}/tasks/${form.dataset.task}/submit`, { method: "POST", body });
-      const data = await res.json();
-      if (!res.ok && res.status !== 422) throw new Error(data.error || "Submit failed");
+      const { data } = await api(`/api/deals/${form.dataset.id}/tasks/${form.dataset.task}/submit`, { method: "POST", body, credentials: "same-origin" });
       if (!data.ok) {
         toast(data.missing?.[0]?.message || data.error || "Still missing something");
         state.portalFiles = [];

@@ -7,7 +7,22 @@ process.env.LTD_PGLITE_DIR = dir;
 process.env.PORT = "0";
 
 const { default: app } = await import("../server.js");
+const { default: handler, applyRequestUrl } = await import("../api/index.js");
+const { createServer } = await import("node:http");
 const { buildPdf } = await import("./pdf.js");
+
+const rewritten = { url: "/api/index?__ltd_path=deals/1/tasks/2&x=1", headers: {} };
+applyRequestUrl(rewritten);
+if (rewritten.url !== "/api/deals/1/tasks/2?x=1") {
+  console.error("FAIL rewrite restores nested api path", rewritten.url);
+  process.exit(1);
+}
+const direct = { url: "/api/me", headers: {} };
+applyRequestUrl(direct);
+if (direct.url !== "/api/me") {
+  console.error("FAIL direct api path stays", direct.url);
+  process.exit(1);
+}
 
 const server = app.listen(0, "127.0.0.1");
 await new Promise((resolve) => server.once("listening", resolve));
@@ -28,6 +43,14 @@ const healthText = await healthRes.text();
 assert(healthRes.ok && healthText.startsWith("{"), "health is json");
 const health = JSON.parse(healthText);
 assert(health.ok && health.externalWrites === false, "health and writes off");
+
+const routed = createServer(handler);
+await new Promise((resolve) => routed.listen(0, "127.0.0.1", resolve));
+const routedBase = `http://127.0.0.1:${routed.address().port}`;
+const viaRewrite = await fetch(`${routedBase}/api/index?__ltd_path=health`);
+const viaText = await viaRewrite.text();
+assert(viaRewrite.ok && viaText.startsWith("{") && !viaText.startsWith("<"), "rewritten /api/health is json");
+routed.close();
 
 const meRes = await fetch(`${base}/api/me`);
 const meText = await meRes.text();

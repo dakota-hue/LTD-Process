@@ -1,7 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
 
 const databaseUrl = process.env.DATABASE_URL?.trim() ?? "";
@@ -46,6 +45,7 @@ export async function sql(text, params = []) {
 }
 
 async function startLocal() {
+  const { PGlite } = await import("@electric-sql/pglite");
   const dataPath = process.env.NODE_ENV === "production" ? undefined : (process.env.LTD_PGLITE_DIR || ".pglite");
   const db = new PGlite(dataPath);
   try {
