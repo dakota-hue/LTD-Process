@@ -37,13 +37,21 @@ async function api(url, options = {}) {
   return { status: res.status, data };
 }
 
-function toast(message) {
-  state.toast = message;
+function toast(message, undo) {
+  document.querySelectorAll(".toast").forEach((node) => node.remove());
   const node = document.createElement("div");
   node.className = "toast";
   node.textContent = message;
+  if (undo) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "linkish";
+    button.textContent = "Undo";
+    button.addEventListener("click", undo);
+    node.append(" ", button);
+  }
   document.body.appendChild(node);
-  setTimeout(() => node.remove(), 2400);
+  setTimeout(() => node.remove(), undo ? 6000 : 2400);
 }
 
 function shell(body, share = false) {
@@ -65,6 +73,13 @@ function shell(body, share = false) {
   document.querySelectorAll("[data-choice]").forEach((button) => button.addEventListener("click", onChoice));
   document.querySelectorAll("[data-send]").forEach((button) => button.addEventListener("click", markSent));
   document.querySelectorAll("[data-set-rep]").forEach((select) => select.addEventListener("change", () => changeRep(select)));
+  document.querySelectorAll("[data-when]").forEach((input) => input.addEventListener("change", async () => {
+    const values = stepValues(input.dataset.when);
+    values.answer = "yes";
+    values.datetime = input.value;
+    if (!values.datetime) return;
+    await saveStep(input.dataset.deal, input.dataset.when, input.dataset.key, values, null, false);
+  }));
   wireDrops();
 }
 
@@ -90,34 +105,61 @@ function prettyDate(value) {
 }
 
 function dealCard(deal) {
-  const facts = [deal.seller, prettyDate(deal.date), deal.price ? money(deal.price) : ""].filter(Boolean);
+  const reps = state.reps.length ? state.reps : ["Andrew", "Dakota", "Devin", "Nadine", "Dominick"];
+  const progress = deal.sent ? "Sent to TC" : deal.ready ? "3/3 Ready for TC" : `${deal.complete}/3`;
+  const secondary = [
+    detail("Buyer", deal.buyer),
+    detail("Offer valid until", prettyDate(deal.offerValidUntil)),
+    detail("Occupancy", deal.occupancy),
+    detail("Additional terms", deal.additionalTerms),
+    detail("Envelope ID", deal.envelopeId),
+    detail("Seller email", deal.sellerEmail),
+  ].join("");
   return `
-    <article class="card deal">
-      <div>
-        <h3>${esc(deal.address)}</h3>
-        <p class="meta">${esc(deal.rep || "Unassigned")}${deal.repSource ? `<span class="source">${esc(deal.repSource)}</span>` : ""}</p>
-        ${facts.length ? `<p class="meta">${facts.map(esc).join(" · ")}</p>` : ""}
+    <article class="card deal ${state.highlight === deal.id ? "highlight" : ""}" id="deal-${deal.id}">
+      <div class="row">
+        <div>
+          <h3>${esc(deal.address)}</h3>
+          <p class="sub">${esc(deal.contractType || "Signed contract")}</p>
+        </div>
+        <span class="status ${deal.ready || deal.sent ? "done" : "wait"}">${esc(progress)}</span>
       </div>
-      <div class="statuses">${deal.steps.map(statusPill).join("")}</div>
+      <dl class="details">
+        ${detail("Seller", deal.seller)}
+        ${detail("Purchase price", deal.price ? money(deal.price) : "")}
+        ${detail("Earnest money", deal.earnestMoney ? money(deal.earnestMoney) : "")}
+        ${detail("Closing", deal.closing)}
+        ${detail("Due diligence", deal.dueDiligence)}
+        ${detail("Signed", prettyDate(deal.date))}
+      </dl>
+      ${secondary.trim() ? `<details class="more"><summary>All contract details</summary><dl class="details">${secondary}</dl></details>` : ""}
+      <label class="rep-pick">Acquisitions rep
+        <select data-set-rep="${deal.id}">
+          ${reps.map((rep) => `<option ${rep === deal.rep ? "selected" : ""}>${esc(rep)}</option>`).join("")}
+        </select>
+        ${deal.repSource ? `<span class="source">${esc(deal.repSource)}</span>` : ""}
+      </label>
       <div class="card-foot">
-        <a class="open" href="/#/d/${deal.id}">Open →</a>
+        ${deal.signedContract ? `<a class="ghost" href="${esc(deal.signedContract.url)}">Download Signed Contract PDF</a>` : ""}
         <button class="linkish" type="button" data-copy="${esc(deal.repToken)}">Copy Rep Link</button>
       </div>
+      <div class="steps">${deal.steps.map((step, index) => stepCard(deal, step, index, false)).join("")}</div>
+      ${deal.sent ? "" : `<button class="primary push ${deal.ready ? "ready" : ""}" type="button" data-send="${deal.id}" ${deal.ready ? "" : "disabled"}>${deal.ready ? "Push to TC" : `${deal.complete} of 3 complete`}</button>`}
     </article>
   `;
 }
 
-function filteredDeals() {
-  return state.deals.filter((deal) => {
-    if (state.rep !== "all" && deal.rep !== state.rep) return false;
-    if (state.filter === "needs") return !deal.sent && deal.complete < 3;
-    if (state.filter === "ready") return deal.ready;
-    return true;
-  });
+function activeDeals() {
+  return state.deals.filter((deal) => !deal.sent && (state.rep === "all" || deal.rep === state.rep));
+}
+
+function sentDeals() {
+  return state.deals.filter((deal) => deal.sent && (state.rep === "all" || deal.rep === state.rep));
 }
 
 function renderBoard() {
-  const deals = filteredDeals();
+  const deals = activeDeals();
+  const sent = sentDeals();
   const reps = ["all", ...new Set(state.deals.map((deal) => deal.rep).filter(Boolean))];
   shell(`
     <div class="page-head">
@@ -129,11 +171,13 @@ function renderBoard() {
     <h2 class="dept">ACQ</h2>
     <span class="dept-bar"></span>
     <div class="filters">
-      ${["all", "needs", "ready"].map((id) => `<button class="pill ${state.filter === id ? "active" : ""}" type="button" data-filter="${id}">${id === "all" ? "All" : id === "needs" ? "Needs Items" : "Ready for TC"}</button>`).join("")}
       <select class="pill" data-rep>${reps.map((rep) => `<option value="${esc(rep)}" ${rep === state.rep ? "selected" : ""}>${rep === "all" ? "All reps" : esc(rep)}</option>`).join("")}</select>
     </div>
-    ${deals.length ? `<div class="grid">${deals.map(dealCard).join("")}</div>` : `<p class="empty">No acquisitions files in this view.</p>`}
+    ${deals.length ? `<div class="stack">${deals.map(dealCard).join("")}</div>` : `<p class="empty">No acquisitions files still need action.</p>`}
+    ${sent.length ? `<details class="more" ${state.showSent ? "open" : ""}><summary>Sent to TC (${sent.length})</summary><div class="stack">${sent.map(dealCard).join("")}</div></details>` : ""}
   `);
+  const focus = document.getElementById(`deal-${state.highlight}`);
+  if (focus) focus.scrollIntoView({ block: "center" });
 }
 
 function stepCard(deal, step, index, share) {
@@ -161,7 +205,7 @@ function stepCard(deal, step, index, share) {
         <button class="toggle ${yes ? "on-yes" : ""}" type="button" data-choice="yes" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Yes</button>
         <button class="toggle ${no ? "on-no" : ""}" type="button" data-choice="no" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">No</button>
       </div>
-      ${yes ? `<label>Date and time<input data-when="${step.id}" type="datetime-local" value="${esc(step.values.datetime)}" /></label>` : ""}
+      ${yes ? `<label>Date and time<input data-when="${step.id}" data-deal="${deal.id}" data-key="${step.key}" type="datetime-local" value="${esc(step.values.datetime)}" /></label>` : ""}
       ${no ? `<p class="sub">Did you ask?</p><div class="toggles">
         <button class="toggle ${step.values.asked === "yes" ? "on-yes" : ""}" type="button" data-choice="asked-yes" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Yes</button>
         <button class="toggle ${step.values.asked === "no" ? "on-no" : ""}" type="button" data-choice="asked-no" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">No</button>
@@ -173,61 +217,6 @@ function stepCard(deal, step, index, share) {
 function detail(label, value) {
   if (!value && value !== 0) return "";
   return `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`;
-}
-
-function contractCard(deal, share) {
-  const reps = state.reps.length ? state.reps : ["Andrew", "Dakota", "Devin", "Nadine", "Dominick"];
-  return `
-    <article class="summary">
-      <div class="row">
-        <div>
-          <h1>${esc(deal.address)}</h1>
-          <p class="sub">${esc(deal.contractType || "Signed contract")}</p>
-        </div>
-        <span class="status ${deal.ready || deal.sent ? "done" : "wait"}">${esc(deal.sent ? "Sent to TC" : deal.ready ? "Ready for TC" : `${deal.complete} of 3 complete`)}</span>
-      </div>
-      <dl class="details">
-        ${detail("Seller", deal.seller)}
-        ${detail("Seller email", deal.sellerEmail)}
-        ${detail("Purchase price", deal.price ? money(deal.price) : "")}
-        ${detail("Earnest money", deal.earnestMoney ? money(deal.earnestMoney) : "")}
-        ${detail("Closing", deal.closing)}
-        ${detail("Due diligence", deal.dueDiligence)}
-        ${detail("Buyer", deal.buyer)}
-        ${detail("Signed", prettyDate(deal.date))}
-        ${detail("Offer valid until", prettyDate(deal.offerValidUntil))}
-        ${detail("Occupancy", deal.occupancy)}
-        ${detail("Additional terms", deal.additionalTerms)}
-      </dl>
-      <label class="rep-pick">Acquisitions rep
-        <select data-set-rep="${deal.id}" ${share ? "" : ""}>
-          ${reps.map((rep) => `<option ${rep === deal.rep ? "selected" : ""}>${esc(rep)}</option>`).join("")}
-        </select>
-        ${deal.repSource ? `<span class="source">${esc(deal.repSource)}</span>` : ""}
-      </label>
-      <div class="card-foot">
-        ${deal.signedContract ? `<a class="primary" href="${esc(deal.signedContract.url)}">Download Signed Contract PDF</a>` : ""}
-        <button class="ghost" type="button" data-copy="${esc(deal.repToken)}">Copy Rep Link</button>
-      </div>
-    </article>
-  `;
-}
-
-function checklist(deal, share) {
-  return `
-    ${contractCard(deal, share)}
-    <div class="steps">${deal.steps.map((step, index) => stepCard(deal, step, index, share)).join("")}</div>
-    ${deal.ready ? `<div class="banner"><strong>All 3 Acquisitions items complete — Ready for TC</strong>${share ? "" : `<button class="primary" type="button" data-send="${deal.id}">Mark Sent to TC</button>`}</div>` : ""}
-    ${deal.sent ? `<div class="banner"><strong>Sent to TC</strong><span class="sub">This stayed in the app. Nothing was emailed.</span></div>` : ""}
-  `;
-}
-
-function renderDeal() {
-  shell(`<div class="wide">${state.deal ? checklist(state.deal, false) : `<p class="empty">This file is not on the board.</p>`}</div>`);
-}
-
-function renderShare() {
-  shell(`<div class="wide">${state.deal ? checklist(state.deal, true) : `<p class="empty">This rep link is not on a deal.</p>`}</div>`, true);
 }
 
 function renderError(error) {
@@ -243,18 +232,24 @@ async function loadBoard() {
 async function render() {
   try {
     state.route = currentRoute();
-    if (state.route.name === "share") {
-      const { data } = await api(`/api/task/${state.route.token}`);
-      state.deal = data;
-      return renderShare();
-    }
     if (!state.deals.length) await loadBoard();
-    if (state.route.name === "deal") {
-      const { data } = await api(`/api/deals/${state.route.id}`);
-      state.deal = data;
-      return renderDeal();
+    if (state.route.name === "share") {
+      let deal = state.deals.find((item) => item.repToken === state.route.token);
+      if (!deal) {
+        const { data } = await api(`/api/task/${state.route.token}`);
+        deal = data;
+        state.deals.unshift(data);
+      }
+      state.highlight = deal.id;
+      state.showSent = !!deal.sent;
+    } else if (state.route.name === "deal") {
+      const match = state.deals.find((item) => String(item.id) === String(state.route.id));
+      state.highlight = match?.id || Number(state.route.id);
+      state.showSent = !!match?.sent;
+    } else {
+      state.highlight = null;
     }
-    return renderBoard();
+    renderBoard();
   } catch (error) {
     renderError(error);
   }
@@ -268,6 +263,7 @@ async function saveStep(dealId, stepId, key, values, file, share) {
   const url = share ? `/api/task/${state.route.token}/submit` : `/api/deals/${dealId}/tasks/${stepId}/submit`;
   const { data, status } = await api(url, { method: "POST", body });
   if (status === 422) toast(data.missing?.[0]?.message || data.error || "Still needs an answer");
+  else if (data.deal) toast("Saved");
   if (data.deal) {
     state.deal = data.deal;
     state.deals = state.deals.map((deal) => deal.id === data.deal.id ? data.deal : deal);
@@ -277,8 +273,11 @@ async function saveStep(dealId, stepId, key, values, file, share) {
 }
 
 function stepValues(stepId) {
-  const step = state.deal?.steps?.find((item) => String(item.id) === String(stepId));
-  return { ...(step?.values || {}) };
+  for (const deal of state.deals) {
+    const step = deal.steps?.find((item) => String(item.id) === String(stepId));
+    if (step) return { ...(step.values || {}) };
+  }
+  return {};
 }
 
 async function onChoice(event) {
@@ -294,15 +293,12 @@ async function onChoice(event) {
     const input = document.querySelector(`[data-when="${button.dataset.step}"]`);
     values.datetime = input?.value || values.datetime || "";
     if (!values.datetime) {
-      state.deal.steps = state.deal.steps.map((step) => step.id === Number(button.dataset.step) ? { ...step, values } : step);
-      state.route.name === "share" ? renderShare() : renderDeal();
-      document.querySelector(`[data-when="${button.dataset.step}"]`)?.addEventListener("change", async (change) => {
-        const next = stepValues(button.dataset.step);
-        next.answer = "yes";
-        next.datetime = change.target.value;
-        if (!next.datetime) return;
-        await saveStep(button.dataset.deal, button.dataset.step, button.dataset.key, next, null, button.dataset.share === "1");
+      state.deals = state.deals.map((deal) => String(deal.id) !== String(button.dataset.deal) ? deal : {
+        ...deal,
+        steps: deal.steps.map((step) => String(step.id) === String(button.dataset.step) ? { ...step, values } : step),
       });
+      state.highlight = Number(button.dataset.deal);
+      renderBoard();
       return;
     }
   }
@@ -341,11 +337,22 @@ async function changeRep(select) {
 }
 
 async function markSent(event) {
-  const { data } = await api(`/api/deals/${event.currentTarget.dataset.send}/sent`, { method: "POST" });
-  state.deal = data;
+  const id = event.currentTarget.dataset.send;
+  const { data } = await api(`/api/deals/${id}/sent`, { method: "POST" });
   state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
-  toast("Marked sent to TC");
-  render();
+  state.highlight = null;
+  renderBoard();
+  toast("Pushed to TC", async () => {
+    const undone = await api(`/api/deals/${id}/sent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ undo: true }),
+    });
+    state.deals = state.deals.map((deal) => deal.id === undone.data.id ? undone.data : deal);
+    state.highlight = undone.data.id;
+    render();
+    toast("Back on the list");
+  });
 }
 
 async function boot() {

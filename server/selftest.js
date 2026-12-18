@@ -42,7 +42,7 @@ const healthRes = await fetch(`${base}/api/health`);
 const healthText = await healthRes.text();
 assert(healthRes.ok && healthText.startsWith("{"), "health is json");
 const health = JSON.parse(healthText);
-assert(health.ok && health.externalWrites === false, "health and writes off");
+assert(health.ok === true && health.externalWrites === undefined, "health stays free of settings");
 
 const routed = createServer(handler);
 await new Promise((resolve) => routed.listen(0, "127.0.0.1", resolve));

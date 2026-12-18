@@ -1281,4 +1281,12 @@ export async function markSentToTc(dealId) {
   return acqView(dealId);
 }
 
+export async function undoSentToTc(dealId) {
+  const deal = await loadDeal(dealId);
+  const extras = parseJson(deal.extras, {});
+  extras.sentToTc = false;
+  await run("UPDATE deals SET extras = ?, section = 'new_contracts', section_mode = 'auto', updated_at = ? WHERE id = ?", [JSON.stringify(extras), nowIso(), dealId]);
+  return acqView(dealId);
+}
+
 export { STAGES, money, logActivity };

@@ -26,6 +26,7 @@ import {
   inboxCsv,
   listDeals,
   markSentToTc,
+  undoSentToTc,
   myTasks,
   overrideTask,
   presentDeal,
@@ -43,7 +44,39 @@ import { seed } from "./seed.js";
 import { STAGES } from "./template.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024 } });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024, files: 1 },
+});
+const uploadHits = new Map();
+
+function acceptFile(req, res, next) {
+  upload.array("files", 1)(req, res, (error) => {
+    if (error) {
+      const message = error.code === "LIMIT_FILE_SIZE"
+        ? "Each file must be 8 MB or smaller."
+        : "Upload one file at a time.";
+      res.status(400).json({ error: message });
+      return;
+    }
+    const files = req.files?.length || (req.file ? 1 : 0);
+    if (!files) {
+      next();
+      return;
+    }
+    const key = String(req.actor?.id || req.ip || "anon");
+    const now = Date.now();
+    const recent = (uploadHits.get(key) || []).filter((at) => now - at < 10 * 60 * 1000);
+    if (recent.length >= 8) {
+      res.status(429).json({ error: "Too many uploads. Wait a few minutes and try again." });
+      return;
+    }
+    recent.push(now);
+    uploadHits.set(key, recent);
+    req.file = req.files?.[0];
+    next();
+  });
+}
 const listeners = new Set();
 
 function broadcast() {
@@ -84,9 +117,9 @@ export async function buildApp() {
     next();
   }));
 
-  app.get("/api/health", asyncRoute(async (req, res) => {
-    res.json({ ok: true, name: "LTD Step-by-Step Process", externalWrites: await externalWritesEnabled() });
-  }));
+  app.get("/api/health", (_req, res) => {
+    res.json({ ok: true });
+  });
 
   app.get("/api/me", (req, res) => res.json(publicActor(req.actor)));
 
@@ -124,7 +157,9 @@ export async function buildApp() {
     res.json(deal);
   }));
   app.post("/api/deals/:id/sent", asyncRoute(async (req, res) => {
-    const deal = await markSentToTc(Number(req.params.id));
+    const deal = req.body?.undo
+      ? await undoSentToTc(Number(req.params.id))
+      : await markSentToTc(Number(req.params.id));
     broadcast();
     res.json(deal);
   }));
@@ -132,7 +167,7 @@ export async function buildApp() {
     const deal = await dealByRepToken(req.params.token);
     res.json(await acqView(deal.id));
   }));
-  app.post("/api/task/:token/submit", upload.array("files", 4), asyncRoute(async (req, res) => {
+  app.post("/api/task/:token/submit", acceptFile, asyncRoute(async (req, res) => {
     const deal = await dealByRepToken(req.params.token);
     const view = await acqView(deal.id);
     const step = view.steps.find((item) => item.key === (req.body.step || req.body.key) || item.id === Number(req.body.taskId));
@@ -142,7 +177,7 @@ export async function buildApp() {
     res.status(result.ok ? 200 : 422).json({ ...result, deal: await acqView(deal.id) });
   }));
 
-  app.post("/api/deals", upload.single("file"), asyncRoute(async (req, res) => {
+  app.post("/api/deals", acceptFile, asyncRoute(async (req, res) => {
     const deal = await createDeal(req.body, req.file, req.actor);
     broadcast();
     res.status(201).json(deal);
@@ -154,7 +189,7 @@ export async function buildApp() {
     res.json(deal);
   }));
 
-  app.post("/api/deals/:id/tasks/:taskId/submit", upload.array("files", 12), asyncRoute(async (req, res) => {
+  app.post("/api/deals/:id/tasks/:taskId/submit", acceptFile, asyncRoute(async (req, res) => {
     const result = await submitTask(Number(req.params.id), Number(req.params.taskId), req.actor, parsePayload(req.body), req.files || []);
     broadcast();
     res.status(result.ok ? 200 : 422).json({ ...result, deal: await acqView(Number(req.params.id)) });

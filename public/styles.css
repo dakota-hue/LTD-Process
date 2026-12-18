@@ -78,7 +78,12 @@ select.pill { background: var(--card); }
   font-weight: 600;
 }
 .ghost { border-radius: var(--radius); background: var(--elevated); }
-.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.9rem; }
+.stack { display: flex; flex-direction: column; gap: 1rem; }
+.deal.highlight { border-color: var(--dept-acq); box-shadow: 0 0 0 1px var(--dept-acq); }
+.push[disabled] { opacity: 0.55; cursor: not-allowed; }
+.push.ready { background: var(--dept-acq); color: oklch(15% .02 265); border: 0; }
+details.more { color: var(--muted-foreground); }
+details.more summary { cursor: pointer; }
 .card, .form-card, .summary, .step, .banner {
   border: 1px solid var(--border);
   background: var(--card);
@@ -173,7 +178,6 @@ label { display: grid; gap: 0.35rem; font-size: 0.92rem; }
 .empty { color: var(--muted-foreground); padding: 2rem 0; }
 .task-list { display: grid; gap: 0.7rem; }
 @media (max-width: 900px) {
-  .grid { grid-template-columns: 1fr; }
   .page-head, .banner, .card-foot { flex-direction: column; align-items: flex-start; }
   .nav { gap: 0.7rem; font-size: 0.82rem; }
 }
