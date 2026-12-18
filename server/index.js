@@ -8,16 +8,21 @@ import { fileURLToPath } from "node:url";
 import { asBuffer, many, one, run } from "./db.js";
 import { publicActor, actorFromRequest } from "./identity.js";
 import { CATEGORIES, PROFILE_FIELDS, SECTIONS } from "./fields.js";
+import { HBS } from "./fields.js";
 import {
+  acqBoard,
+  acqView,
   addContact,
   addExpense,
   assertNoLiveWrite,
   createDeal,
+  dealByRepToken,
   ensureTemplate,
   externalWritesEnabled,
   httpError,
   inboxCsv,
   listDeals,
+  markSentToTc,
   myTasks,
   overrideTask,
   presentDeal,
@@ -67,7 +72,7 @@ export async function buildApp() {
 
   app.use(asyncRoute(async (req, res, next) => {
     const routePath = req.path.toLowerCase();
-    if (!routePath.startsWith("/api/") || routePath === "/api/health" || routePath.startsWith("/api/portal/")) {
+    if (!routePath.startsWith("/api/") || routePath === "/api/health" || routePath.startsWith("/api/portal/") || routePath.startsWith("/api/task/")) {
       next();
       return;
     }
@@ -92,8 +97,26 @@ export async function buildApp() {
     });
   }));
 
-  app.get("/api/deals", asyncRoute(async (req, res) => res.json({ deals: await listDeals() })));
-  app.get("/api/deals/:id", asyncRoute(async (req, res) => res.json(await presentDeal(Number(req.params.id)))));
+  app.get("/api/deals", asyncRoute(async (req, res) => res.json({ deals: await acqBoard(), reps: HBS })));
+  app.get("/api/deals/:id", asyncRoute(async (req, res) => res.json(await acqView(Number(req.params.id)))));
+  app.post("/api/deals/:id/sent", asyncRoute(async (req, res) => {
+    const deal = await markSentToTc(Number(req.params.id));
+    broadcast();
+    res.json(deal);
+  }));
+  app.get("/api/task/:token", asyncRoute(async (req, res) => {
+    const deal = await dealByRepToken(req.params.token);
+    res.json(await acqView(deal.id));
+  }));
+  app.post("/api/task/:token/submit", upload.array("files", 4), asyncRoute(async (req, res) => {
+    const deal = await dealByRepToken(req.params.token);
+    const view = await acqView(deal.id);
+    const step = view.steps.find((item) => item.key === (req.body.step || req.body.key) || item.id === Number(req.body.taskId));
+    if (!step) throw httpError(404, "Step not found.");
+    const result = await submitTask(deal.id, step.id, req.actor, parsePayload(req.body), req.files || []);
+    broadcast();
+    res.status(result.ok ? 200 : 422).json({ ...result, deal: await acqView(deal.id) });
+  }));
 
   app.post("/api/deals", upload.single("file"), asyncRoute(async (req, res) => {
     const deal = await createDeal(req.body, req.file, req.actor);
@@ -110,7 +133,7 @@ export async function buildApp() {
   app.post("/api/deals/:id/tasks/:taskId/submit", upload.array("files", 12), asyncRoute(async (req, res) => {
     const result = await submitTask(Number(req.params.id), Number(req.params.taskId), req.actor, parsePayload(req.body), req.files || []);
     broadcast();
-    res.status(result.ok ? 200 : 422).json(result);
+    res.status(result.ok ? 200 : 422).json({ ...result, deal: await acqView(Number(req.params.id)) });
   }));
 
   app.post("/api/deals/:id/tasks/:taskId/override", asyncRoute(async (req, res) => {
@@ -331,6 +354,10 @@ export async function buildApp() {
     res.write("event: ready\ndata: {}\n\n");
     listeners.add(res);
     req.on("close", () => listeners.delete(res));
+  });
+
+  app.get(/^\/task\/[^/]+\/?$/, (_req, res) => {
+    res.sendFile(path.join(__dirname, "..", "public", "index.html"));
   });
 
   app.use(express.static(path.join(__dirname, "..", "public")));

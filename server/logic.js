@@ -220,7 +220,7 @@ function introDone(tasks) {
 
 export async function ensureTemplate() {
   const count = Number((await one("SELECT COUNT(*)::int AS n FROM template_tasks", [])).n);
-  if (count) return;
+  if (!count) {
   const insert = `
     INSERT INTO template_tasks (
       template_key, stage, phase, sort, title, instructions, gate, config, required, optional,
@@ -230,6 +230,10 @@ export async function ensureTemplate() {
   for (const task of DEFAULT_TEMPLATE) {
     await run(insert, [task.key, task.stage, task.phase, task.sort, task.title, task.instructions, task.gate, JSON.stringify(task.config || {}), task.required ? 1 : 0, task.optional ? 1 : 0, task.branch, task.parallel, task.skipDispo ? 1 : 0, task.unlockWith, task.category, task.docType]);
   }
+  }
+  await run("UPDATE template_tasks SET parallel = 'acq', instructions = ? WHERE template_key = 'acq.arv'", [DEFAULT_TEMPLATE[0].instructions]);
+  await run("UPDATE template_tasks SET parallel = 'acq' WHERE template_key IN ('acq.photos', 'acq.openhouse')");
+  await run("UPDATE tasks SET parallel = 'acq' WHERE template_key IN ('acq.arv', 'acq.photos', 'acq.openhouse')");
 }
 
 export async function templateRows() {
@@ -471,65 +475,6 @@ export async function recompute(dealId, actor = null) {
     const deal = await loadDeal(dealId);
     let tasks = annotate(await loadTasks(dealId), deal);
     const files = await loadFiles(dealId);
-    const opened = new Set(String(deal.opened_stages || "acq").split(",").filter(Boolean));
-
-    const photoTask = tasks.find((task) => task.gate === "photos_received" && task.applies && !task.waived);
-    if (photoTask && !isDone(photoTask) && !photoTask.locked && photoFiles(files).length) {
-      await markComplete(photoTask, { answer: "yes", auto: true }, actor, `${deal.street}: photos received turned Yes because the ACQ photos are on the file.`);
-      continue;
-    }
-
-    if (stageDone(tasks, "acq") && !opened.has("tc")) {
-      opened.add("tc");
-      await run("UPDATE deals SET opened_stages = ? WHERE id = ?", [[...opened].join(","), dealId]);
-      const fresh = await loadDeal(dealId);
-      await materializeStage(fresh, "tc");
-      await writeHandoff(fresh, tasks, actor);
-      await logActivity(dealId, actor?.id, "handoff", `${fresh.street} moved from ACQ to TC. The handoff packet is in the deal file.`);
-      const tcTask = await one("SELECT id FROM tasks WHERE deal_id = ? AND stage = 'tc' ORDER BY sort LIMIT 1", [dealId]);
-      await notify(
-        fresh.tc_user_id,
-        dealId,
-        tcTask?.id,
-        `${fresh.street} is in TC`,
-        "ACQ is complete. The file is assigned to you. Notifications stay in the app.",
-      );
-      continue;
-    }
-
-    if (introDone(tasks) && !opened.has("dispo")) {
-      opened.add("dispo");
-      await run("UPDATE deals SET opened_stages = ? WHERE id = ?", [[...opened].join(","), dealId]);
-      const fresh = await loadDeal(dealId);
-      await materializeStage(fresh, "dispo");
-      await logActivity(dealId, actor?.id, "handoff", `${fresh.street} is in Dispo. Access, photos, and marketing are on the file.`);
-      await notify(
-        fresh.dispo_user_id,
-        dealId,
-        null,
-        `${fresh.street} is in Dispo`,
-        "Intro to Dispo is done. Access and photos are the next gates. Notifications stay in the app.",
-      );
-      continue;
-    }
-
-    if (await syncOpened(deal, tasks)) continue;
-
-    const marketing = tasks.find((task) => task.template_key === "dispo.marketing");
-    if (marketing && !marketing.locked && !isDone(marketing) && !deal.marketing_notified) {
-      await run("UPDATE deals SET marketing_notified = 1 WHERE id = ?", [dealId]);
-      const owner = deal.dispo_user_id;
-      await notify(
-        owner,
-        dealId,
-        marketing.id,
-        `${deal.street} is ready to market`,
-        "Access and photos are both confirmed. This stayed in the app — nothing was emailed.",
-      );
-      await logActivity(dealId, actor?.id, "notify", `${deal.street} is ready to market. ${DISPO_LABEL[deal.dispo_code] || "Dispo"} was notified in the app.`);
-      continue;
-    }
-
     const summary = summarize(deal, tasks, files);
     let section = deal.section;
     if (deal.section_mode !== "manual") section = suggestedSection(deal, tasks, summary);
@@ -815,44 +760,39 @@ function intOrNull(value) {
 }
 
 export async function createDeal(input, file, actor) {
-  const street = String(input.street || "").trim();
-  const zip = String(input.zip || "").trim();
-  if (!street || !zip) throw httpError(400, "Street address and zip are required.");
-  if (!input.hbsName) throw httpError(400, "Choose the Home Buying Specialist.");
-  if (!input.dateUc) throw httpError(400, "Date UC is the intake date.");
-  if (!file) throw httpError(400, "Upload the signed purchase agreement PDF.");
+  const street = String(input.street || input.address || "").trim();
+  const zip = String(input.zip || "46802").trim();
+  if (!street) throw httpError(400, "Property address is required.");
+  if (!input.hbsName) throw httpError(400, "Choose the acquisitions rep.");
+  const dateUc = input.dateUc || todayISO();
   const key = normKey(street, zip);
   if (await one("SELECT id FROM deals WHERE norm_key = ?", [key])) {
-    throw httpError(409, "A deal with this street and zip is already on the board.");
+    throw httpError(409, "A deal with this address is already on the board.");
   }
-  const assigned = await assigneesFor({ hbsName: input.hbsName, tcName: input.tcName, dispoCode: input.dispoCode });
+  const assigned = await assigneesFor({ hbsName: input.hbsName });
+  const repToken = crypto.randomBytes(9).toString("hex");
   const info = await run(`
     INSERT INTO deals (
       street, city, state, county, zip, norm_key, sheet_stage, section, section_mode, deal_type, exit_strategy,
       lead_created, date_uc, contract_exp, lead_source, lead_qualifier, hbs_name, acq_user_id, purchase_price,
-      tc_name, tc_user_id, dispo_code, dispo_user_id, opened_stages, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'new_contracts', 'auto', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'acq', ?, ?)
-  `, [street, input.city || "Fort Wayne", input.state || "IN", input.county || "Allen", zip, key, input.sheetStage || "nc", input.dealType || "Cash", input.exitStrategy || "TBD", input.leadCreated || input.dateUc, input.dateUc, input.contractExp || null, input.leadSource || "", input.leadQualifier || "", input.hbsName, assigned.acqUserId, intOrNull(input.purchasePrice), input.tcName || "", assigned.tcUserId, input.dispoCode || "", assigned.dispoUserId, nowIso(), nowIso()]);
+      tc_name, tc_user_id, dispo_code, dispo_user_id, opened_stages, rep_token, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 'nc', 'new_contracts', 'auto', 'Cash', 'TBD', ?, ?, NULL, '', '', ?, ?, ?, '', NULL, '', NULL, 'acq', ?, ?, ?)
+  `, [street, input.city || "Fort Wayne", input.state || "IN", input.county || "Allen", zip, key, dateUc, dateUc, input.hbsName, assigned.acqUserId, intOrNull(input.purchasePrice), repToken, nowIso(), nowIso()]);
   const deal = await loadDeal(Number(info.lastInsertRowid));
   await materializeStage(deal, "acq");
-  await ensureUtilities(deal.id);
-  await saveBufferFile({
-    deal,
-    actor,
-    buffer: file.buffer,
-    originalName: file.originalname || "PA.pdf",
-    docType: "PA",
-    category: "contract",
-    mime: file.mimetype,
-  });
-  await placeholderSet(deal, actor);
-  if (input.sellerName) {
-    await run("INSERT INTO contacts (deal_id, role, name, phone, email, note) VALUES (?, 'Seller', ?, ?, '', '')", [deal.id, input.sellerName, input.sellerPhone || ""]);
+  if (file) {
+    await saveBufferFile({
+      deal,
+      actor,
+      buffer: file.buffer,
+      originalName: file.originalname || "PA.pdf",
+      docType: "PA",
+      category: "contract",
+      mime: file.mimetype,
+    });
   }
-  await logActivity(deal.id, actor?.id, "intake", `${actor?.name || "LTD"} opened ${street} from the contract-signed intake. Routed to ${input.hbsName}.`);
-  await notify(assigned.acqUserId, deal.id, null, `${street} is yours`, "Contract signed. The ARV sheet is the first step. This notice stays in the app.");
   await recompute(deal.id, actor);
-  return await presentDeal(deal.id);
+  return await acqView(deal.id);
 }
 
 export async function updateDeal(dealId, patch, actor) {
@@ -1164,6 +1104,76 @@ export async function settingsView() {
     driveParentName: "Property Folders",
     inboxTab: "New Contracts Inbox",
   };
+}
+
+const ACQ_KEYS = ["acq.arv", "acq.photos", "acq.openhouse"];
+
+export async function ensureRepToken(deal) {
+  if (deal.rep_token) return deal.rep_token;
+  const token = crypto.randomBytes(9).toString("hex");
+  await run("UPDATE deals SET rep_token = ? WHERE id = ? AND (rep_token IS NULL OR rep_token = '')", [token, deal.id]);
+  const fresh = await one("SELECT rep_token FROM deals WHERE id = ?", [deal.id]);
+  return fresh?.rep_token || token;
+}
+
+export async function acqView(dealId) {
+  const deal = await loadDeal(dealId);
+  const repToken = await ensureRepToken(deal);
+  const tasks = annotate((await loadTasks(dealId)).filter((task) => ACQ_KEYS.includes(task.template_key)), deal);
+  const files = await loadFiles(dealId);
+  const steps = ACQ_KEYS.map((key) => {
+    const task = tasks.find((item) => item.template_key === key);
+    if (!task) return null;
+    const values = parseJson(task.gate_json, {});
+    const file = [...files].reverse().find((item) => !item.placeholder && (item.task_id === task.id || (key === "acq.arv" && item.doc_type === "ARV")));
+    return {
+      id: task.id,
+      key,
+      title: task.title,
+      instructions: task.instructions,
+      done: isDone(task),
+      values: { answer: values.answer || "", datetime: values.datetime || "", asked: values.asked || "" },
+      file: file ? { id: file.id, name: file.display_name, url: `/api/files/${file.id}` } : null,
+    };
+  }).filter(Boolean);
+  const complete = steps.filter((step) => step.done).length;
+  const sent = parseJson(deal.extras, {}).sentToTc === true;
+  return {
+    id: deal.id,
+    address: deal.street,
+    rep: deal.hbs_name || "",
+    price: deal.purchase_price,
+    date: deal.date_uc || "",
+    complete,
+    total: steps.length || 3,
+    ready: complete === 3 && !sent,
+    sent,
+    repToken,
+    steps,
+  };
+}
+
+export async function acqBoard() {
+  const rows = await many("SELECT id FROM deals ORDER BY date_uc DESC, id DESC");
+  const deals = [];
+  for (const row of rows) deals.push(await acqView(row.id));
+  return deals;
+}
+
+export async function dealByRepToken(token) {
+  const deal = await one("SELECT * FROM deals WHERE rep_token = ?", [token]);
+  if (!deal) throw httpError(404, "This rep link is not on a deal.");
+  return deal;
+}
+
+export async function markSentToTc(dealId) {
+  const current = await acqView(dealId);
+  if (current.complete < 3) throw httpError(409, "Finish all 3 acquisitions items first.");
+  const deal = await loadDeal(dealId);
+  const extras = parseJson(deal.extras, {});
+  extras.sentToTc = true;
+  await run("UPDATE deals SET extras = ?, section = 'sent_to_tc', section_mode = 'manual', updated_at = ? WHERE id = ?", [JSON.stringify(extras), nowIso(), dealId]);
+  return acqView(dealId);
 }
 
 export { STAGES, money, logActivity };

@@ -8,12 +8,6 @@
         { "type": "request.path", "op": "set", "args": "/api/:path*" }
       ]
     },
-    {
-      "source": "/task/:path*",
-      "destination": "/api/index?__ltd_path=/task/:path*",
-      "transforms": [
-        { "type": "request.path", "op": "set", "args": "/task/:path*" }
-      ]
-    }
+    { "source": "/task/:path*", "destination": "/index.html" }
   ]
 }
