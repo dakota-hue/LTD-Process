@@ -72,7 +72,8 @@ export async function seed() {
 
 async function importKeystone() {
   const keystonePath = path.join(path.dirname(fileURLToPath(import.meta.url)), "samples", "keystone.pdf");
-  if (fs.existsSync(keystonePath)) {
+  if (!fs.existsSync(keystonePath)) return false;
+  try {
     await importSignedContract({
       property_address: "10087 S 200 W Keystone, IN 46759",
       contract_type: "Real Property Purchase Agreement",
@@ -90,6 +91,9 @@ async function importKeystone() {
       docusign_envelope_id: "02AE7E60-06B3-884D-83F2-CF612F2DFACC",
       signed_contract_filename: "10087 S 200 W Keystone Signed Contract.pdf",
     }, { buffer: fs.readFileSync(keystonePath), filename: "10087 S 200 W Keystone Signed Contract.pdf" });
+    return true;
+  } catch (error) {
+    console.error("Keystone sample was skipped", error);
+    return false;
   }
-  return true;
 }

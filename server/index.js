@@ -97,8 +97,12 @@ function parsePayload(body) {
 }
 
 export async function buildApp() {
-  await ensureTemplate();
-  await seed();
+  try {
+    await ensureTemplate();
+    await seed();
+  } catch (error) {
+    console.error("Startup data setup failed", error);
+  }
   const app = express();
   app.use(express.json({ limit: "12mb" }));
   app.use((req, res, next) => {
@@ -447,14 +451,14 @@ export async function buildApp() {
   return app;
 }
 
-export async function start(port = process.env.PORT || 8787) {
+export async function start(port = process.env.PORT || 3000) {
   const app = await buildApp();
   return app.listen(port, "0.0.0.0");
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const port = Number(process.env.PORT || 8787);
+  const port = Number(process.env.PORT || 3000);
   start(port).then(() => {
     console.log(`LTD Step-by-Step Process listening on ${port}`);
   }).catch((error) => {
