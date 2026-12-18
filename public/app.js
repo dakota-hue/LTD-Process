@@ -1,0 +1,363 @@
+const app = document.querySelector("#app");
+const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "" };
+
+const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+const money = (value) => (value === null || value === undefined || value === "" ? "" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(value)));
+
+function currentRoute() {
+  const match = location.pathname.match(/^\/task\/([^/]+)\/?$/);
+  if (match) return { name: "share", token: decodeURIComponent(match[1]) };
+  const parts = (location.hash.replace(/^#/, "") || "/").split("/").filter(Boolean);
+  if (!parts.length || parts[0] === "acquisitions") return { name: "board" };
+  if (parts[0] === "d" && parts[1]) return { name: "deal", id: parts[1] };
+  return { name: "board" };
+}
+
+async function api(url, options = {}) {
+  const res = await fetch(url, { credentials: "same-origin", ...options });
+  const text = await res.text();
+  if (text.includes("/__cursor/sign-in")) {
+    location.assign("/__cursor/sign-in?return_to=%2F");
+    return new Promise(() => {});
+  }
+  const trimmed = text.trim();
+  const looksJson = trimmed.startsWith("{") || trimmed.startsWith("[");
+  if (!looksJson) {
+    const snippet = trimmed.replace(/\s+/g, " ").slice(0, 140);
+    throw new Error(`Request failed (${res.status}). ${snippet || "Empty response."}`);
+  }
+  let data;
+  try {
+    data = JSON.parse(trimmed);
+  } catch {
+    const snippet = trimmed.replace(/\s+/g, " ").slice(0, 140);
+    throw new Error(`Request failed (${res.status}). ${snippet}`);
+  }
+  if (!res.ok && res.status !== 422) throw new Error(data.error || `Request failed (${res.status}).`);
+  return { status: res.status, data };
+}
+
+function toast(message, undo) {
+  document.querySelectorAll(".toast").forEach((node) => node.remove());
+  const node = document.createElement("div");
+  node.className = "toast";
+  node.textContent = message;
+  if (undo) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "linkish";
+    button.textContent = "Undo";
+    button.addEventListener("click", undo);
+    node.append(" ", button);
+  }
+  document.body.appendChild(node);
+  setTimeout(() => node.remove(), undo ? 6000 : 2400);
+}
+
+function shell(body, share = false) {
+  app.innerHTML = `
+    <header class="top">
+      <div class="top-inner">
+        <a class="brand" href="/#/">
+          <img src="/brand/white-ltd-logo.png" alt="LTD Property Group" />
+          <span>LTD Process</span>
+        </a>
+        ${share ? "" : `<nav class="nav"><a class="${state.route.name === "board" ? "active" : ""}" href="/#/">Acquisitions</a></nav>`}
+      </div>
+    </header>
+    <main class="wrap">${body}</main>
+  `;
+  document.querySelectorAll("[data-copy]").forEach((button) => button.addEventListener("click", () => copyLink(button.dataset.copy)));
+  document.querySelectorAll("[data-filter]").forEach((button) => button.addEventListener("click", () => { state.filter = button.dataset.filter; render(); }));
+  document.querySelectorAll("[data-rep]").forEach((select) => select.addEventListener("change", () => { state.rep = select.value; render(); }));
+  document.querySelectorAll("[data-choice]").forEach((button) => button.addEventListener("click", onChoice));
+  document.querySelectorAll("[data-send]").forEach((button) => button.addEventListener("click", markSent));
+  document.querySelectorAll("[data-set-rep]").forEach((select) => select.addEventListener("change", () => changeRep(select)));
+  document.querySelectorAll("[data-when]").forEach((input) => input.addEventListener("change", async () => {
+    const values = stepValues(input.dataset.when);
+    values.answer = "yes";
+    values.datetime = input.value;
+    if (!values.datetime) return;
+    await saveStep(input.dataset.deal, input.dataset.when, input.dataset.key, values, null, false);
+  }));
+  wireDrops();
+}
+
+async function copyLink(token) {
+  const url = `${location.origin}/task/${token}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast("Rep link copied");
+  } catch {
+    toast(url);
+  }
+}
+
+function statusPill(step) {
+  const label = step.key === "acq.arv" ? "ARV Sheet" : step.key === "acq.photos" ? "Photos" : "Open House";
+  return `<span class="status ${step.done ? "done" : "wait"}"><i class="dot"></i>${step.done ? "✓" : ""} ${label}</span>`;
+}
+
+function prettyDate(value) {
+  const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return value || "";
+  return `${Number(match[2])}/${Number(match[3])}/${match[1]}`;
+}
+
+function dealCard(deal) {
+  const reps = state.reps.length ? state.reps : ["Andrew", "Dakota", "Devin", "Nadine", "Dominick"];
+  const progress = deal.sent ? "Sent to TC" : deal.ready ? "3/3 Ready for TC" : `${deal.complete}/3`;
+  const secondary = [
+    detail("Buyer", deal.buyer),
+    detail("Offer valid until", prettyDate(deal.offerValidUntil)),
+    detail("Occupancy", deal.occupancy),
+    detail("Additional terms", deal.additionalTerms),
+    detail("Envelope ID", deal.envelopeId),
+    detail("Seller email", deal.sellerEmail),
+  ].join("");
+  return `
+    <article class="card deal ${state.highlight === deal.id ? "highlight" : ""}" id="deal-${deal.id}">
+      <div class="row">
+        <div>
+          <h3>${esc(deal.address)}</h3>
+          <p class="sub">${esc(deal.contractType || "Signed contract")}</p>
+        </div>
+        <span class="status ${deal.ready || deal.sent ? "done" : "wait"}">${esc(progress)}</span>
+      </div>
+      <dl class="details">
+        ${detail("Seller", deal.seller)}
+        ${detail("Purchase price", deal.price ? money(deal.price) : "")}
+        ${detail("Earnest money", deal.earnestMoney ? money(deal.earnestMoney) : "")}
+        ${detail("Closing", deal.closing)}
+        ${detail("Due diligence", deal.dueDiligence)}
+        ${detail("Signed", prettyDate(deal.date))}
+      </dl>
+      ${secondary.trim() ? `<details class="more"><summary>All contract details</summary><dl class="details">${secondary}</dl></details>` : ""}
+      <label class="rep-pick">Acquisitions rep
+        <select data-set-rep="${deal.id}">
+          ${reps.map((rep) => `<option ${rep === deal.rep ? "selected" : ""}>${esc(rep)}</option>`).join("")}
+        </select>
+        ${deal.repSource ? `<span class="source">${esc(deal.repSource)}</span>` : ""}
+      </label>
+      <div class="card-foot">
+        ${deal.signedContract ? `<a class="ghost" href="${esc(deal.signedContract.url)}">Download Signed Contract PDF</a>` : ""}
+        <button class="linkish" type="button" data-copy="${esc(deal.repToken)}">Copy Rep Link</button>
+      </div>
+      <div class="steps">${deal.steps.map((step, index) => stepCard(deal, step, index, false)).join("")}</div>
+      ${deal.sent ? "" : `<button class="primary push ${deal.ready ? "ready" : ""}" type="button" data-send="${deal.id}" ${deal.ready ? "" : "disabled"}>${deal.ready ? "Push to TC" : `${deal.complete} of 3 complete`}</button>`}
+    </article>
+  `;
+}
+
+function activeDeals() {
+  return state.deals.filter((deal) => !deal.sent && (state.rep === "all" || deal.rep === state.rep));
+}
+
+function sentDeals() {
+  return state.deals.filter((deal) => deal.sent && (state.rep === "all" || deal.rep === state.rep));
+}
+
+function renderBoard() {
+  const deals = activeDeals();
+  const sent = sentDeals();
+  const reps = ["all", ...new Set(state.deals.map((deal) => deal.rep).filter(Boolean))];
+  shell(`
+    <div class="page-head">
+      <div>
+        <h1>Acquisitions</h1>
+        <p class="sub">Complete the 3 required items on each signed contract before handing off to TC.</p>
+      </div>
+    </div>
+    <h2 class="dept">ACQ</h2>
+    <span class="dept-bar"></span>
+    <div class="filters">
+      <select class="pill" data-rep>${reps.map((rep) => `<option value="${esc(rep)}" ${rep === state.rep ? "selected" : ""}>${rep === "all" ? "All reps" : esc(rep)}</option>`).join("")}</select>
+    </div>
+    ${deals.length ? `<div class="stack">${deals.map(dealCard).join("")}</div>` : `<p class="empty">No acquisitions files still need action.</p>`}
+    ${sent.length ? `<details class="more" ${state.showSent ? "open" : ""}><summary>Sent to TC (${sent.length})</summary><div class="stack">${sent.map(dealCard).join("")}</div></details>` : ""}
+  `);
+  const focus = document.getElementById(`deal-${state.highlight}`);
+  if (focus) focus.scrollIntoView({ block: "center" });
+}
+
+function stepCard(deal, step, index, share) {
+  const yes = step.values.answer === "yes";
+  const no = step.values.answer === "no";
+  if (step.key === "acq.arv") {
+    return `
+      <section class="step">
+        <h2><span><i class="num">${index + 1}</i>ARV Sheet</span>${step.done ? `<span class="check">Complete</span>` : ""}</h2>
+        <p class="sub">Upload the ARV sheet filled out with the condition of the property.</p>
+        ${step.file ? `<p class="fileline"><a href="${esc(step.file.url)}">${esc(step.file.name)}</a><span class="check">On file</span></p>` : ""}
+        <label class="drop" data-drop="${step.id}">
+          <strong>${step.file ? "Replace the ARV sheet" : "Drop the ARV sheet here"}</strong>
+          <span>or click to choose a file</span>
+          <input data-file="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" type="file" hidden />
+        </label>
+      </section>
+    `;
+  }
+  const title = step.key === "acq.photos" ? "Photos Scheduled?" : "Open House Scheduled?";
+  return `
+    <section class="step">
+      <h2><span><i class="num">${index + 1}</i>${title}</span>${step.done ? `<span class="check">Complete</span>` : ""}</h2>
+      <div class="toggles">
+        <button class="toggle ${yes ? "on-yes" : ""}" type="button" data-choice="yes" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Yes</button>
+        <button class="toggle ${no ? "on-no" : ""}" type="button" data-choice="no" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">No</button>
+      </div>
+      ${yes ? `<label>Date and time<input data-when="${step.id}" data-deal="${deal.id}" data-key="${step.key}" type="datetime-local" value="${esc(step.values.datetime)}" /></label>` : ""}
+      ${no ? `<p class="sub">Did you ask?</p><div class="toggles">
+        <button class="toggle ${step.values.asked === "yes" ? "on-yes" : ""}" type="button" data-choice="asked-yes" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Yes</button>
+        <button class="toggle ${step.values.asked === "no" ? "on-no" : ""}" type="button" data-choice="asked-no" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">No</button>
+      </div>` : ""}
+    </section>
+  `;
+}
+
+function detail(label, value) {
+  if (!value && value !== 0) return "";
+  return `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`;
+}
+
+function renderError(error) {
+  app.innerHTML = `<main class="wrap"><div class="form-card"><h1>The deal desk did not open.</h1><p>${esc(error.message)}</p></div></main>`;
+}
+
+async function loadBoard() {
+  const { data } = await api("/api/deals");
+  state.deals = data.deals;
+  state.reps = data.reps;
+}
+
+async function render() {
+  try {
+    state.route = currentRoute();
+    if (!state.deals.length) await loadBoard();
+    if (state.route.name === "share") {
+      let deal = state.deals.find((item) => item.repToken === state.route.token);
+      if (!deal) {
+        const { data } = await api(`/api/task/${state.route.token}`);
+        deal = data;
+        state.deals.unshift(data);
+      }
+      state.highlight = deal.id;
+      state.showSent = !!deal.sent;
+    } else if (state.route.name === "deal") {
+      const match = state.deals.find((item) => String(item.id) === String(state.route.id));
+      state.highlight = match?.id || Number(state.route.id);
+      state.showSent = !!match?.sent;
+    } else {
+      state.highlight = null;
+    }
+    renderBoard();
+  } catch (error) {
+    renderError(error);
+  }
+}
+
+async function saveStep(dealId, stepId, key, values, file, share) {
+  const body = new FormData();
+  body.set("payload", JSON.stringify(values));
+  body.set("step", key);
+  if (file) body.append("files", file);
+  const url = share ? `/api/task/${state.route.token}/submit` : `/api/deals/${dealId}/tasks/${stepId}/submit`;
+  const { data, status } = await api(url, { method: "POST", body });
+  if (status === 422) toast(data.missing?.[0]?.message || data.error || "Still needs an answer");
+  else if (data.deal) toast("Saved");
+  if (data.deal) {
+    state.deal = data.deal;
+    state.deals = state.deals.map((deal) => deal.id === data.deal.id ? data.deal : deal);
+    if (!state.deals.some((deal) => deal.id === data.deal.id)) state.deals.unshift(data.deal);
+  }
+  await render();
+}
+
+function stepValues(stepId) {
+  for (const deal of state.deals) {
+    const step = deal.steps?.find((item) => String(item.id) === String(stepId));
+    if (step) return { ...(step.values || {}) };
+  }
+  return {};
+}
+
+async function onChoice(event) {
+  const button = event.currentTarget;
+  const values = stepValues(button.dataset.step);
+  const choice = button.dataset.choice;
+  if (choice === "yes" || choice === "no") values.answer = choice;
+  if (choice === "asked-yes" || choice === "asked-no") {
+    values.answer = "no";
+    values.asked = choice === "asked-yes" ? "yes" : "no";
+  }
+  if (values.answer === "yes") {
+    const input = document.querySelector(`[data-when="${button.dataset.step}"]`);
+    values.datetime = input?.value || values.datetime || "";
+    if (!values.datetime) {
+      state.deals = state.deals.map((deal) => String(deal.id) !== String(button.dataset.deal) ? deal : {
+        ...deal,
+        steps: deal.steps.map((step) => String(step.id) === String(button.dataset.step) ? { ...step, values } : step),
+      });
+      state.highlight = Number(button.dataset.deal);
+      renderBoard();
+      return;
+    }
+  }
+  await saveStep(button.dataset.deal, button.dataset.step, button.dataset.key, values, null, button.dataset.share === "1");
+}
+
+function wireDrops() {
+  document.querySelectorAll("[data-drop]").forEach((zone) => {
+    const input = zone.querySelector("input[type=file]");
+    zone.addEventListener("dragover", (event) => event.preventDefault());
+    zone.addEventListener("drop", (event) => {
+      event.preventDefault();
+      const file = event.dataTransfer.files?.[0];
+      if (file) sendFile(input, file);
+    });
+    input.addEventListener("change", () => {
+      if (input.files?.[0]) sendFile(input, input.files[0]);
+    });
+  });
+}
+
+async function sendFile(input, file) {
+  await saveStep(input.dataset.deal, input.dataset.file, input.dataset.key, {}, file, input.dataset.share === "1");
+}
+
+async function changeRep(select) {
+  const { data } = await api(`/api/deals/${select.dataset.setRep}/rep`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hbsName: select.value }),
+  });
+  state.deal = data;
+  state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
+  toast("Acquisitions rep updated");
+  render();
+}
+
+async function markSent(event) {
+  const id = event.currentTarget.dataset.send;
+  const { data } = await api(`/api/deals/${id}/sent`, { method: "POST" });
+  state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
+  state.highlight = null;
+  renderBoard();
+  toast("Pushed to TC", async () => {
+    const undone = await api(`/api/deals/${id}/sent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ undo: true }),
+    });
+    state.deals = state.deals.map((deal) => deal.id === undone.data.id ? undone.data : deal);
+    state.highlight = undone.data.id;
+    render();
+    toast("Back on the list");
+  });
+}
+
+async function boot() {
+  window.addEventListener("hashchange", render);
+  await render();
+}
+
+boot();

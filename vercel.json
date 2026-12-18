@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index?__ltd_path=:path*",
+      "transforms": [
+        { "type": "request.path", "op": "set", "args": "/api/:path*" }
+      ]
+    },
+    { "source": "/task/:path*", "destination": "/index.html" }
+  ]
+}

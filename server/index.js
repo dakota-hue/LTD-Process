@@ -1,0 +1,467 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import express from "express";
+import multer from "multer";
+import { fileURLToPath } from "node:url";
+import { asBuffer, many, one, run } from "./db.js";
+import { getIdentity } from "../cursor/identity.js";
+import { publicActor, actorFromRequest } from "./identity.js";
+import { CATEGORIES, PROFILE_FIELDS, SECTIONS } from "./fields.js";
+import { HBS } from "./fields.js";
+import {
+  acqBoard,
+  acqView,
+  addContact,
+  addExpense,
+  assertNoLiveWrite,
+  createDeal,
+  dealByRepToken,
+  importSignedContract,
+  setAcqRep,
+  ensureTemplate,
+  externalWritesEnabled,
+  httpError,
+  inboxCsv,
+  listDeals,
+  markSentToTc,
+  undoSentToTc,
+  myTasks,
+  overrideTask,
+  presentDeal,
+  recompute,
+  saveBufferFile,
+  saveUtilities,
+  setExternalWrites,
+  settingsView,
+  submitTask,
+  taskByToken,
+  templateRows,
+  updateDeal,
+} from "./logic.js";
+import { seed } from "./seed.js";
+import { STAGES } from "./template.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024, files: 1 },
+});
+const uploadHits = new Map();
+
+function acceptFile(req, res, next) {
+  upload.array("files", 1)(req, res, (error) => {
+    if (error) {
+      const message = error.code === "LIMIT_FILE_SIZE"
+        ? "Each file must be 8 MB or smaller."
+        : "Upload one file at a time.";
+      res.status(400).json({ error: message });
+      return;
+    }
+    const files = req.files?.length || (req.file ? 1 : 0);
+    if (!files) {
+      next();
+      return;
+    }
+    const key = String(req.actor?.id || req.ip || "anon");
+    const now = Date.now();
+    const recent = (uploadHits.get(key) || []).filter((at) => now - at < 10 * 60 * 1000);
+    if (recent.length >= 8) {
+      res.status(429).json({ error: "Too many uploads. Wait a few minutes and try again." });
+      return;
+    }
+    recent.push(now);
+    uploadHits.set(key, recent);
+    req.file = req.files?.[0];
+    next();
+  });
+}
+const listeners = new Set();
+
+function broadcast() {
+  for (const res of listeners) res.write("event: update\ndata: {}\n\n");
+}
+
+function asyncRoute(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
+
+function parsePayload(body) {
+  if (!body?.payload) return body || {};
+  try {
+    return JSON.parse(body.payload);
+  } catch {
+    return {};
+  }
+}
+
+export async function buildApp() {
+  try {
+    await ensureTemplate();
+    await seed();
+  } catch (error) {
+    console.error("Startup data setup failed", error);
+  }
+  const app = express();
+  app.use(express.json({ limit: "12mb" }));
+  app.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    next();
+  });
+
+  app.use(asyncRoute(async (req, res, next) => {
+    const routePath = req.path.toLowerCase();
+    if (!routePath.startsWith("/api/") || routePath === "/api/health" || routePath === "/api/intake/signed-contract") {
+      next();
+      return;
+    }
+    req.actor = await actorFromRequest(req);
+    res.setHeader("Cache-Control", "private, no-store");
+    next();
+  }));
+
+  app.get("/api/health", (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.get("/api/me", (req, res) => res.json(publicActor(req.actor)));
+
+  app.get("/api/meta", asyncRoute(async (req, res) => {
+    res.json({
+      sections: SECTIONS.map(([id, label]) => ({ id, label })),
+      categories: CATEGORIES.map(([id, label]) => ({ id, label })),
+      stages: STAGES,
+      fields: PROFILE_FIELDS,
+      settings: await settingsView(),
+    });
+  }));
+
+  app.get("/api/deals", asyncRoute(async (req, res) => res.json({ deals: await acqBoard(), reps: HBS })));
+  app.get("/api/deals/:id", asyncRoute(async (req, res) => res.json(await acqView(Number(req.params.id)))));
+  app.post("/api/intake/signed-contract", asyncRoute(async (req, res) => {
+    const identity = await getIdentity(req);
+    if (!identity.verified || (identity.kind !== "person" && identity.kind !== "key")) {
+      throw httpError(401, "Sign in to open the deal desk.");
+    }
+    let pdf = null;
+    if (req.body?.signed_contract_pdf_base64) {
+      pdf = {
+        buffer: Buffer.from(req.body.signed_contract_pdf_base64, "base64"),
+        filename: req.body.signed_contract_filename || "Signed Contract.pdf",
+      };
+    }
+    const result = await importSignedContract(req.body || {}, pdf);
+    if (result.created) broadcast();
+    res.status(result.created ? 201 : 200).json({ deal: result.deal, rep_link: result.rep_link });
+  }));
+  app.post("/api/deals/:id/rep", asyncRoute(async (req, res) => {
+    const deal = await setAcqRep(Number(req.params.id), req.body?.hbsName);
+    broadcast();
+    res.json(deal);
+  }));
+  app.post("/api/deals/:id/sent", asyncRoute(async (req, res) => {
+    const deal = req.body?.undo
+      ? await undoSentToTc(Number(req.params.id))
+      : await markSentToTc(Number(req.params.id));
+    broadcast();
+    res.json(deal);
+  }));
+  app.get("/api/task/:token", asyncRoute(async (req, res) => {
+    const deal = await dealByRepToken(req.params.token);
+    res.json(await acqView(deal.id));
+  }));
+  app.post("/api/task/:token/submit", acceptFile, asyncRoute(async (req, res) => {
+    const deal = await dealByRepToken(req.params.token);
+    const view = await acqView(deal.id);
+    const step = view.steps.find((item) => item.key === (req.body.step || req.body.key) || item.id === Number(req.body.taskId));
+    if (!step) throw httpError(404, "Step not found.");
+    const result = await submitTask(deal.id, step.id, req.actor, parsePayload(req.body), req.files || []);
+    broadcast();
+    res.status(result.ok ? 200 : 422).json({ ...result, deal: await acqView(deal.id) });
+  }));
+
+  app.post("/api/deals", acceptFile, asyncRoute(async (req, res) => {
+    const deal = await createDeal(req.body, req.file, req.actor);
+    broadcast();
+    res.status(201).json(deal);
+  }));
+
+  app.patch("/api/deals/:id", asyncRoute(async (req, res) => {
+    const deal = await updateDeal(Number(req.params.id), req.body, req.actor);
+    broadcast();
+    res.json(deal);
+  }));
+
+  app.post("/api/deals/:id/tasks/:taskId/submit", acceptFile, asyncRoute(async (req, res) => {
+    const result = await submitTask(Number(req.params.id), Number(req.params.taskId), req.actor, parsePayload(req.body), req.files || []);
+    broadcast();
+    res.status(result.ok ? 200 : 422).json({ ...result, deal: await acqView(Number(req.params.id)) });
+  }));
+
+  app.post("/api/deals/:id/tasks/:taskId/override", asyncRoute(async (req, res) => {
+    const deal = await overrideTask(Number(req.params.id), Number(req.params.taskId), req.actor, req.body?.note);
+    broadcast();
+    res.json(deal);
+  }));
+
+  app.post("/api/deals/:id/expenses", asyncRoute(async (req, res) => {
+    res.status(201).json(await addExpense(Number(req.params.id), req.body, req.actor));
+  }));
+
+  app.post("/api/deals/:id/utilities", asyncRoute(async (req, res) => {
+    res.json(await saveUtilities(Number(req.params.id), req.body?.utilities || req.body, req.actor));
+  }));
+
+  app.post("/api/deals/:id/contacts", asyncRoute(async (req, res) => {
+    res.status(201).json(await addContact(Number(req.params.id), req.body));
+  }));
+
+  app.post("/api/deals/:id/files", upload.single("file"), asyncRoute(async (req, res) => {
+    if (!req.file) throw httpError(400, "Choose a file.");
+    const deal = await one("SELECT * FROM deals WHERE id = ?", [Number(req.params.id)]);
+    if (!deal) throw httpError(404, "Deal not found.");
+    await saveBufferFile({
+      deal,
+      actor: req.actor,
+      buffer: req.file.buffer,
+      originalName: req.file.originalname,
+      docType: req.body.docType || "Document",
+      category: req.body.category || "contract",
+      mime: req.file.mimetype,
+    });
+    await recompute(deal.id, req.actor);
+    broadcast();
+    res.status(201).json(await presentDeal(deal.id));
+  }));
+
+  app.post("/api/deals/:id/amendment", asyncRoute(async (req, res) => {
+    const deal = await one("SELECT * FROM deals WHERE id = ?", [Number(req.params.id)]);
+    if (!deal) throw httpError(404, "Deal not found.");
+    const count = Number((await one("SELECT COUNT(*)::int AS n FROM files WHERE deal_id = ? AND doc_type LIKE 'Amendment%'", [deal.id])).n);
+    const docType = `Amendment #${count + 1} to Purchase Agreement`;
+    await saveBufferFile({
+      deal,
+      actor: req.actor,
+      buffer: Buffer.from(`Amendment ${count + 1} for ${deal.street}\n`),
+      originalName: "amendment.txt",
+      docType,
+      category: "contract",
+      mime: "text/plain",
+    });
+    broadcast();
+    res.status(201).json(await presentDeal(deal.id));
+  }));
+
+  app.get("/api/deals/:id/zip", asyncRoute(async (req, res) => {
+    const deal = await one("SELECT * FROM deals WHERE id = ?", [Number(req.params.id)]);
+    if (!deal) return res.status(404).json({ error: "Deal not found." });
+    const files = await many("SELECT display_name, content FROM files WHERE deal_id = ?", [deal.id]);
+    if (!files.length) return res.status(404).json({ error: "This deal has no files yet." });
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ltd-zip-"));
+    const zipPath = path.join(os.tmpdir(), `ltd-deal-${deal.id}-${Date.now()}.zip`);
+    try {
+      const used = new Set();
+      for (const file of files) {
+        let name = String(file.display_name || "file").replace(/[\\/]/g, "-");
+        while (used.has(name)) name = `copy-${name}`;
+        used.add(name);
+        fs.writeFileSync(path.join(folder, name), asBuffer(file.content));
+      }
+      const result = spawnSync("zip", ["-r", "-q", zipPath, "."], { cwd: folder });
+      if (result.status !== 0) return res.status(500).json({ error: "Could not build the zip." });
+      res.download(zipPath, `${deal.street} Property Folder.zip`, () => {
+        fs.rmSync(zipPath, { force: true });
+        fs.rmSync(folder, { recursive: true, force: true });
+      });
+    } catch (error) {
+      fs.rmSync(zipPath, { force: true });
+      fs.rmSync(folder, { recursive: true, force: true });
+      throw error;
+    }
+  }));
+
+  app.get("/api/files/:id", asyncRoute(async (req, res) => {
+    const file = await one("SELECT display_name, content FROM files WHERE id = ?", [Number(req.params.id)]);
+    if (!file?.content) return res.status(404).json({ error: "File not found." });
+    const name = String(file.display_name || "file").replace(/["\r\n]/g, "");
+    const ext = name.split(".").pop()?.toLowerCase();
+    const types = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
+    res.setHeader("Content-Type", types[ext] || "application/octet-stream");
+    res.setHeader("Content-Disposition", `attachment; filename="${name}"`);
+    res.send(asBuffer(file.content));
+  }));
+
+  app.get("/api/tasks/mine", asyncRoute(async (req, res) => res.json(await myTasks(req.actor.id))));
+  app.get("/api/portal/:token", asyncRoute(async (req, res) => res.json(await taskByToken(req.params.token))));
+
+  app.get("/api/notifications", asyncRoute(async (req, res) => {
+    const me = req.actor;
+    const rows = me.role === "manager"
+      ? await many(`
+        SELECT notifications.*, users.name AS recipient, deals.street
+        FROM notifications
+        LEFT JOIN users ON users.id = notifications.user_id
+        LEFT JOIN deals ON deals.id = notifications.deal_id
+        ORDER BY notifications.id DESC LIMIT 40
+      `, [])
+      : await many(`
+        SELECT notifications.*, users.name AS recipient, deals.street
+        FROM notifications
+        LEFT JOIN users ON users.id = notifications.user_id
+        LEFT JOIN deals ON deals.id = notifications.deal_id
+        WHERE notifications.user_id = ? ORDER BY notifications.id DESC LIMIT 40
+      `, [me.id]);
+    res.json({
+      notifications: rows.map((row) => ({
+        id: row.id,
+        title: row.title,
+        body: row.body,
+        street: row.street,
+        recipient: row.recipient,
+        dealId: row.deal_id,
+        at: row.created_at,
+        read: !!row.read_at,
+      })),
+    });
+  }));
+
+  app.post("/api/notifications/:id/read", asyncRoute(async (req, res) => {
+    const row = await one("SELECT user_id FROM notifications WHERE id = ?", [Number(req.params.id)]);
+    if (!row) throw httpError(404, "Notice not found.");
+    if (req.actor.role !== "manager" && row.user_id !== req.actor.id) {
+      throw httpError(403, "You can only mark your own notices read.");
+    }
+    await run("UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE id = ?", [new Date().toISOString(), Number(req.params.id)]);
+    res.json({ ok: true });
+  }));
+
+  app.get("/api/template", asyncRoute(async (req, res) => {
+    const tasks = await templateRows();
+    res.json({
+      tasks: tasks.map((task) => ({
+        ...task,
+        config: JSON.parse(task.config || "{}"),
+      })),
+    });
+  }));
+
+  app.patch("/api/template/:id", asyncRoute(async (req, res) => {
+    if (req.actor.role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
+    const current = await one("SELECT * FROM template_tasks WHERE id = ?", [Number(req.params.id)]);
+    if (!current) throw httpError(404, "Template step not found.");
+    const title = req.body.title ?? current.title;
+    const instructions = req.body.instructions ?? current.instructions;
+    const required = req.body.required === undefined ? current.required : req.body.required ? 1 : 0;
+    const optional = required ? 0 : current.optional;
+    await run("UPDATE template_tasks SET title = ?, instructions = ?, required = ?, optional = ? WHERE id = ?", [title, instructions, required, optional, current.id]);
+    res.json({ ok: true });
+  }));
+
+  app.post("/api/template/:id/move", asyncRoute(async (req, res) => {
+    if (req.actor.role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
+    const current = await one("SELECT * FROM template_tasks WHERE id = ?", [Number(req.params.id)]);
+    if (!current) throw httpError(404, "Template step not found.");
+    const direction = req.body.direction === "up" ? -1 : 1;
+    const sibling = await one(`
+      SELECT * FROM template_tasks WHERE stage = ? AND sort ${direction < 0 ? "<" : ">"} ? ORDER BY sort ${direction < 0 ? "DESC" : "ASC"} LIMIT 1
+    `, [current.stage, current.sort]);
+    if (sibling) {
+      await run("UPDATE template_tasks SET sort = ? WHERE id = ?", [sibling.sort, current.id]);
+      await run("UPDATE template_tasks SET sort = ? WHERE id = ?", [current.sort, sibling.id]);
+    }
+    res.json({ ok: true });
+  }));
+
+  app.post("/api/template", asyncRoute(async (req, res) => {
+    if (req.actor.role !== "manager") throw httpError(403, "Workflow edits are limited to managers.");
+    const stage = req.body.stage || "dispo";
+    const max = Number((await one("SELECT COALESCE(MAX(sort), 0)::int AS n FROM template_tasks WHERE stage = ?", [stage])).n);
+    const key = `custom.${Date.now()}`;
+    const config = req.body.gate === "upload"
+      ? { file: { label: req.body.docType || "Document", docType: req.body.docType || "Document", category: req.body.category || "dispo", require: true } }
+      : { fields: [{ key: "answer", type: "yesno", label: req.body.question || req.body.title || "Done?" }] };
+    await run(`
+      INSERT INTO template_tasks (
+        template_key, stage, phase, sort, title, instructions, gate, config, required, optional, branch,
+        parallel, skip_dispo, unlock_with, category, doc_type
+      ) VALUES (?, ?, ?, ?, ?, ?, 'form', ?, 1, 0, 'all', NULL, ?, NULL, ?, ?)
+    `, [
+      key, stage, req.body.phase || "Custom", max + 5, req.body.title || "New step",
+      req.body.instructions || "Added from the workflow builder.", JSON.stringify(config),
+      stage === "tc" ? 1 : 0, req.body.category || "dispo", req.body.docType || null,
+    ]);
+    res.status(201).json({ ok: true });
+  }));
+
+  app.get("/api/settings", asyncRoute(async (req, res) => res.json(await settingsView())));
+  app.put("/api/settings", asyncRoute(async (req, res) => {
+    if (req.actor.role !== "manager") throw httpError(403, "Only a manager can change write settings.");
+    await setExternalWrites(!!req.body.externalWrites);
+    res.json(await settingsView());
+  }));
+
+  const blockedWrite = async (res) => {
+    try {
+      await assertNoLiveWrite();
+    } catch (error) {
+      res.json({ ok: false, blocked: true, error: error.message });
+    }
+  };
+  app.post("/api/integrations/drive-sync", asyncRoute(async (_req, res) => blockedWrite(res)));
+  app.post("/api/integrations/sheet-write", asyncRoute(async (_req, res) => blockedWrite(res)));
+
+  app.get("/api/export/inbox.csv", asyncRoute(async (req, res) => {
+    res.setHeader("Content-Type", "text/csv");
+    res.setHeader("Content-Disposition", "attachment; filename=\"new-contracts-inbox.csv\"");
+    res.send(await inboxCsv());
+  }));
+
+  app.get("/api/events", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    res.write("event: ready\ndata: {}\n\n");
+    listeners.add(res);
+    req.on("close", () => listeners.delete(res));
+  });
+
+  app.get(/^\/task\/[^/]+\/?$/, (_req, res) => {
+    res.sendFile(path.join(__dirname, "..", "public", "index.html"));
+  });
+
+  app.use(express.static(path.join(__dirname, "..", "public")));
+
+  app.use((req, res) => {
+    if (req.path.toLowerCase().startsWith("/api/")) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    res.status(404).type("text").send("Not found.");
+  });
+
+  app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    const status = error.status || 500;
+    if (status >= 500) console.error(error);
+    res.status(status).json({ error: error.message || "Something went wrong.", missing: error.missing || undefined });
+  });
+
+  return app;
+}
+
+export async function start(port = process.env.PORT || 3000) {
+  const app = await buildApp();
+  return app.listen(port, "0.0.0.0");
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const port = Number(process.env.PORT || 3000);
+  start(port).then(() => {
+    console.log(`LTD Step-by-Step Process listening on ${port}`);
+  }).catch((error) => {
+    console.error(error);
+  });
+}

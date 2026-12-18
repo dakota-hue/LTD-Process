@@ -1,0 +1,15 @@
+alter table deals add column if not exists contract_type text;
+alter table deals add column if not exists acquisitions_rep_email text;
+alter table deals add column if not exists rep_source text;
+alter table deals add column if not exists seller_name text;
+alter table deals add column if not exists seller_email text;
+alter table deals add column if not exists buyer_entity text;
+alter table deals add column if not exists earnest_money integer;
+alter table deals add column if not exists closing_timeline text;
+alter table deals add column if not exists due_diligence_period text;
+alter table deals add column if not exists offer_valid_until text;
+alter table deals add column if not exists signed_date text;
+alter table deals add column if not exists occupancy text;
+alter table deals add column if not exists additional_terms text;
+alter table deals add column if not exists docusign_envelope_id text;
+create unique index if not exists deals_envelope_idx on deals (docusign_envelope_id);
