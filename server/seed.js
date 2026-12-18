@@ -1,6 +1,9 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { many, run } from "./db.js";
 import { buildPdf } from "./pdf.js";
-import { createDeal, ensureTemplate, submitTask } from "./logic.js";
+import { createDeal, ensureTemplate, importSignedContract, submitTask } from "./logic.js";
 
 const USERS = [
   ["Dakota Bailey", "dakota@selltoltd.com", "manager", "Principal", "Dakota", "", ""],
@@ -23,7 +26,7 @@ export async function seed() {
       await run(`DELETE FROM ${table}`);
     }
   }
-  if (Number((await many("SELECT COUNT(*)::int AS n FROM deals"))[0].n) > 0) return false;
+  const dealCount = Number((await many("SELECT COUNT(*)::int AS n FROM deals"))[0].n);
 
   for (const user of USERS) {
     const found = await many("SELECT id FROM users WHERE email = ?", [user[1]]);
@@ -38,6 +41,11 @@ export async function seed() {
     const row = (await many("SELECT id, name FROM users WHERE hbs_name = ?", [name]))[0];
     return { id: row.id, name: row.name };
   };
+
+  if (dealCount > 0) {
+    await importKeystone();
+    return false;
+  }
 
   const samples = [
     { street: "1825 Main St", hbsName: "Andrew", purchasePrice: 72000, dateUc: "2026-12-15" },
@@ -56,6 +64,32 @@ export async function seed() {
     }
     if (sample.photos) await submitTask(deal.id, step("acq.photos").id, actor, sample.photos, []);
     if (sample.house) await submitTask(deal.id, step("acq.openhouse").id, actor, sample.house, []);
+  }
+
+  await importKeystone();
+  return true;
+}
+
+async function importKeystone() {
+  const keystonePath = path.join(path.dirname(fileURLToPath(import.meta.url)), "samples", "keystone.pdf");
+  if (fs.existsSync(keystonePath)) {
+    await importSignedContract({
+      property_address: "10087 S 200 W Keystone, IN 46759",
+      contract_type: "Real Property Purchase Agreement",
+      acquisitions_rep: "Dakota",
+      acquisitions_rep_email: "dakota@selltoltd.com",
+      rep_source: "AutoDoc",
+      seller_name: "Mark Thornburgh",
+      buyer_entity: "LTD PG Management and/or assigns",
+      purchase_price: 8000,
+      earnest_money: 100,
+      closing_timeline: "30 days",
+      due_diligence_period: "14 calendar days",
+      offer_valid_until: "2026-10-26",
+      signed_date: "2026-10-26",
+      docusign_envelope_id: "02AE7E60-06B3-884D-83F2-CF612F2DFACC",
+      signed_contract_filename: "10087 S 200 W Keystone Signed Contract.pdf",
+    }, { buffer: fs.readFileSync(keystonePath), filename: "10087 S 200 W Keystone Signed Contract.pdf" });
   }
   return true;
 }

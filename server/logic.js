@@ -1138,12 +1138,27 @@ export async function acqView(dealId) {
   }).filter(Boolean);
   const complete = steps.filter((step) => step.done).length;
   const sent = parseJson(deal.extras, {}).sentToTc === true;
+  const signed = [...files].reverse().find((item) => !item.placeholder && item.doc_type === "Signed Contract");
   return {
     id: deal.id,
     address: deal.street,
     rep: deal.hbs_name || "",
+    repEmail: deal.acquisitions_rep_email || "",
+    repSource: deal.rep_source || "",
     price: deal.purchase_price,
-    date: deal.date_uc || "",
+    date: deal.signed_date || deal.date_uc || "",
+    seller: deal.seller_name || "",
+    sellerEmail: deal.seller_email || "",
+    buyer: deal.buyer_entity || "",
+    earnestMoney: deal.earnest_money,
+    closing: deal.closing_timeline || "",
+    dueDiligence: deal.due_diligence_period || "",
+    offerValidUntil: deal.offer_valid_until || "",
+    contractType: deal.contract_type || "",
+    occupancy: deal.occupancy || "",
+    additionalTerms: deal.additional_terms || "",
+    envelopeId: deal.docusign_envelope_id || "",
+    signedContract: signed ? { id: signed.id, name: signed.display_name, url: `/api/files/${signed.id}` } : null,
     complete,
     total: steps.length || 3,
     ready: complete === 3 && !sent,
@@ -1164,6 +1179,96 @@ export async function dealByRepToken(token) {
   const deal = await one("SELECT * FROM deals WHERE rep_token = ?", [token]);
   if (!deal) throw httpError(404, "This rep link is not on a deal.");
   return deal;
+}
+
+function moneyInt(value) {
+  if (value === "" || value === null || value === undefined) return null;
+  const number = Number(String(value).replace(/[$,]/g, ""));
+  if (Number.isNaN(number)) return null;
+  return Math.round(number);
+}
+
+function isoDate(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10);
+  const match = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (!match) return text;
+  return `${match[3]}-${match[1].padStart(2, "0")}-${match[2].padStart(2, "0")}`;
+}
+
+export async function setAcqRep(dealId, hbsName) {
+  const name = String(hbsName || "").trim();
+  if (!name) throw httpError(400, "Choose the acquisitions rep.");
+  const assigned = await assigneesFor({ hbsName: name });
+  await run(
+    "UPDATE deals SET hbs_name = ?, acq_user_id = ?, acquisitions_rep_email = ?, rep_source = 'Manual', updated_at = ? WHERE id = ?",
+    [name, assigned.acqUserId, HBS_EMAIL[name] || "", nowIso(), dealId],
+  );
+  await run("UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND template_key LIKE 'acq.%' AND status = 'open'", [assigned.acqUserId, dealId]);
+  return acqView(dealId);
+}
+
+export async function importSignedContract(input, pdf) {
+  const envelope = String(input.docusign_envelope_id || input.docusignEnvelopeId || "").trim();
+  if (!envelope) throw httpError(400, "DocuSign envelope id is required.");
+  const existing = await one("SELECT id FROM deals WHERE lower(docusign_envelope_id) = lower(?)", [envelope]);
+  if (existing) {
+    const deal = await acqView(existing.id);
+    return { deal, rep_link: `/task/${deal.repToken}`, created: false };
+  }
+  const address = String(input.property_address || input.propertyAddress || "").trim();
+  if (!address) throw httpError(400, "Property address is required.");
+  const rep = String(input.acquisitions_rep || input.acquisitionsRep || "").trim();
+  if (!rep) throw httpError(400, "Acquisitions rep is required.");
+  const signed = isoDate(input.signed_date || input.signedDate);
+  const source = ["AutoDoc", "REsimpli", "Manual"].includes(input.rep_source || input.repSource)
+    ? (input.rep_source || input.repSource)
+    : "AutoDoc";
+  const created = await createDeal({
+    street: address,
+    hbsName: rep,
+    purchasePrice: input.purchase_price ?? input.purchasePrice,
+    dateUc: signed || todayISO(),
+  }, null, null);
+  await run(`
+    UPDATE deals SET
+      contract_type = ?, acquisitions_rep_email = ?, rep_source = ?, seller_name = ?, seller_email = ?,
+      buyer_entity = ?, earnest_money = ?, closing_timeline = ?, due_diligence_period = ?, offer_valid_until = ?,
+      signed_date = ?, occupancy = ?, additional_terms = ?, docusign_envelope_id = ?, purchase_price = ?, updated_at = ?
+    WHERE id = ?
+  `, [
+    input.contract_type || input.contractType || "",
+    input.acquisitions_rep_email || input.acquisitionsRepEmail || HBS_EMAIL[rep] || "",
+    source,
+    input.seller_name || input.sellerName || "",
+    input.seller_email || input.sellerEmail || "",
+    input.buyer_entity || input.buyerEntity || "",
+    moneyInt(input.earnest_money ?? input.earnestMoney),
+    input.closing_timeline || input.closingTimeline || "",
+    input.due_diligence_period || input.dueDiligencePeriod || "",
+    input.offer_valid_until || input.offerValidUntil || "",
+    signed,
+    input.occupancy || "",
+    input.additional_terms || input.additionalTerms || "",
+    envelope,
+    moneyInt(input.purchase_price ?? input.purchasePrice),
+    nowIso(),
+    created.id,
+  ]);
+  if (pdf?.buffer?.length) {
+    const deal = await loadDeal(created.id);
+    await saveBufferFile({
+      deal,
+      actor: null,
+      buffer: pdf.buffer,
+      originalName: pdf.filename || "Signed Contract.pdf",
+      docType: "Signed Contract",
+      category: "contract",
+      mime: "application/pdf",
+    });
+  }
+  return { deal: await acqView(created.id), rep_link: `/task/${created.repToken}`, created: true };
 }
 
 export async function markSentToTc(dealId) {

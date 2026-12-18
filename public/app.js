@@ -64,6 +64,7 @@ function shell(body, share = false) {
   document.querySelectorAll("[data-rep]").forEach((select) => select.addEventListener("change", () => { state.rep = select.value; render(); }));
   document.querySelectorAll("[data-choice]").forEach((button) => button.addEventListener("click", onChoice));
   document.querySelectorAll("[data-send]").forEach((button) => button.addEventListener("click", markSent));
+  document.querySelectorAll("[data-set-rep]").forEach((select) => select.addEventListener("change", () => changeRep(select)));
   wireDrops();
 }
 
@@ -82,12 +83,20 @@ function statusPill(step) {
   return `<span class="status ${step.done ? "done" : "wait"}"><i class="dot"></i>${step.done ? "✓" : ""} ${label}</span>`;
 }
 
+function prettyDate(value) {
+  const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return value || "";
+  return `${Number(match[2])}/${Number(match[3])}/${match[1]}`;
+}
+
 function dealCard(deal) {
+  const facts = [deal.seller, prettyDate(deal.date), deal.price ? money(deal.price) : ""].filter(Boolean);
   return `
     <article class="card deal">
       <div>
         <h3>${esc(deal.address)}</h3>
-        <p class="meta">${esc(deal.rep || "Unassigned")}${deal.date ? ` · ${esc(deal.date)}` : ""}${deal.price ? ` · ${esc(money(deal.price))}` : ""}</p>
+        <p class="meta">${esc(deal.rep || "Unassigned")}${deal.repSource ? `<span class="source">${esc(deal.repSource)}</span>` : ""}</p>
+        ${facts.length ? `<p class="meta">${facts.map(esc).join(" · ")}</p>` : ""}
       </div>
       <div class="statuses">${deal.steps.map(statusPill).join("")}</div>
       <div class="card-foot">
@@ -161,19 +170,52 @@ function stepCard(deal, step, index, share) {
   `;
 }
 
-function checklist(deal, share) {
-  const pill = deal.sent ? "Sent to TC" : deal.ready ? "Ready for TC" : `${deal.complete} of 3 complete`;
+function detail(label, value) {
+  if (!value && value !== 0) return "";
+  return `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`;
+}
+
+function contractCard(deal, share) {
+  const reps = state.reps.length ? state.reps : ["Andrew", "Dakota", "Devin", "Nadine", "Dominick"];
   return `
     <article class="summary">
       <div class="row">
         <div>
           <h1>${esc(deal.address)}</h1>
-          <p class="sub">${esc(deal.rep || "Unassigned")}${deal.date ? ` · ${esc(deal.date)}` : ""}</p>
+          <p class="sub">${esc(deal.contractType || "Signed contract")}</p>
         </div>
-        <span class="status ${deal.ready || deal.sent ? "done" : "wait"}">${esc(pill)}</span>
+        <span class="status ${deal.ready || deal.sent ? "done" : "wait"}">${esc(deal.sent ? "Sent to TC" : deal.ready ? "Ready for TC" : `${deal.complete} of 3 complete`)}</span>
       </div>
-      <button class="ghost" type="button" data-copy="${esc(deal.repToken)}">Copy Rep Link</button>
+      <dl class="details">
+        ${detail("Seller", deal.seller)}
+        ${detail("Seller email", deal.sellerEmail)}
+        ${detail("Purchase price", deal.price ? money(deal.price) : "")}
+        ${detail("Earnest money", deal.earnestMoney ? money(deal.earnestMoney) : "")}
+        ${detail("Closing", deal.closing)}
+        ${detail("Due diligence", deal.dueDiligence)}
+        ${detail("Buyer", deal.buyer)}
+        ${detail("Signed", prettyDate(deal.date))}
+        ${detail("Offer valid until", prettyDate(deal.offerValidUntil))}
+        ${detail("Occupancy", deal.occupancy)}
+        ${detail("Additional terms", deal.additionalTerms)}
+      </dl>
+      <label class="rep-pick">Acquisitions rep
+        <select data-set-rep="${deal.id}" ${share ? "" : ""}>
+          ${reps.map((rep) => `<option ${rep === deal.rep ? "selected" : ""}>${esc(rep)}</option>`).join("")}
+        </select>
+        ${deal.repSource ? `<span class="source">${esc(deal.repSource)}</span>` : ""}
+      </label>
+      <div class="card-foot">
+        ${deal.signedContract ? `<a class="primary" href="${esc(deal.signedContract.url)}">Download Signed Contract PDF</a>` : ""}
+        <button class="ghost" type="button" data-copy="${esc(deal.repToken)}">Copy Rep Link</button>
+      </div>
     </article>
+  `;
+}
+
+function checklist(deal, share) {
+  return `
+    ${contractCard(deal, share)}
     <div class="steps">${deal.steps.map((step, index) => stepCard(deal, step, index, share)).join("")}</div>
     ${deal.ready ? `<div class="banner"><strong>All 3 Acquisitions items complete — Ready for TC</strong>${share ? "" : `<button class="primary" type="button" data-send="${deal.id}">Mark Sent to TC</button>`}</div>` : ""}
     ${deal.sent ? `<div class="banner"><strong>Sent to TC</strong><span class="sub">This stayed in the app. Nothing was emailed.</span></div>` : ""}
@@ -284,6 +326,18 @@ function wireDrops() {
 
 async function sendFile(input, file) {
   await saveStep(input.dataset.deal, input.dataset.file, input.dataset.key, {}, file, input.dataset.share === "1");
+}
+
+async function changeRep(select) {
+  const { data } = await api(`/api/deals/${select.dataset.setRep}/rep`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hbsName: select.value }),
+  });
+  state.deal = data;
+  state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
+  toast("Acquisitions rep updated");
+  render();
 }
 
 async function markSent(event) {

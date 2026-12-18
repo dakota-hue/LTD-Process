@@ -6,6 +6,7 @@ import express from "express";
 import multer from "multer";
 import { fileURLToPath } from "node:url";
 import { asBuffer, many, one, run } from "./db.js";
+import { getIdentity } from "../cursor/identity.js";
 import { publicActor, actorFromRequest } from "./identity.js";
 import { CATEGORIES, PROFILE_FIELDS, SECTIONS } from "./fields.js";
 import { HBS } from "./fields.js";
@@ -17,6 +18,8 @@ import {
   assertNoLiveWrite,
   createDeal,
   dealByRepToken,
+  importSignedContract,
+  setAcqRep,
   ensureTemplate,
   externalWritesEnabled,
   httpError,
@@ -64,7 +67,7 @@ export async function buildApp() {
   await ensureTemplate();
   await seed();
   const app = express();
-  app.use(express.json({ limit: "2mb" }));
+  app.use(express.json({ limit: "12mb" }));
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     next();
@@ -72,7 +75,7 @@ export async function buildApp() {
 
   app.use(asyncRoute(async (req, res, next) => {
     const routePath = req.path.toLowerCase();
-    if (!routePath.startsWith("/api/") || routePath === "/api/health") {
+    if (!routePath.startsWith("/api/") || routePath === "/api/health" || routePath === "/api/intake/signed-contract") {
       next();
       return;
     }
@@ -99,6 +102,27 @@ export async function buildApp() {
 
   app.get("/api/deals", asyncRoute(async (req, res) => res.json({ deals: await acqBoard(), reps: HBS })));
   app.get("/api/deals/:id", asyncRoute(async (req, res) => res.json(await acqView(Number(req.params.id)))));
+  app.post("/api/intake/signed-contract", asyncRoute(async (req, res) => {
+    const identity = await getIdentity(req);
+    if (!identity.verified || (identity.kind !== "person" && identity.kind !== "key")) {
+      throw httpError(401, "Sign in to open the deal desk.");
+    }
+    let pdf = null;
+    if (req.body?.signed_contract_pdf_base64) {
+      pdf = {
+        buffer: Buffer.from(req.body.signed_contract_pdf_base64, "base64"),
+        filename: req.body.signed_contract_filename || "Signed Contract.pdf",
+      };
+    }
+    const result = await importSignedContract(req.body || {}, pdf);
+    if (result.created) broadcast();
+    res.status(result.created ? 201 : 200).json({ deal: result.deal, rep_link: result.rep_link });
+  }));
+  app.post("/api/deals/:id/rep", asyncRoute(async (req, res) => {
+    const deal = await setAcqRep(Number(req.params.id), req.body?.hbsName);
+    broadcast();
+    res.json(deal);
+  }));
   app.post("/api/deals/:id/sent", asyncRoute(async (req, res) => {
     const deal = await markSentToTc(Number(req.params.id));
     broadcast();

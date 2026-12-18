@@ -64,7 +64,25 @@ assert(spoofed.email === "dev@example.com" && spoofed.role === "team", "email he
 
 const board = await fetch(`${base}/api/deals`).then((res) => res.json());
 const { deals } = board;
-assert(deals.length === 4, "four acquisitions deals");
+assert(deals.length === 5, "five acquisitions deals");
+const keystone = deals.find((deal) => deal.address.includes("Keystone"));
+assert(keystone && keystone.seller === "Mark Thornburgh" && keystone.price === 8000 && keystone.earnestMoney === 100, "Keystone contract is auto-filled");
+assert(keystone.buyer.includes("LTD PG Management") && keystone.closing === "30 days" && keystone.dueDiligence === "14 calendar days", "Keystone terms");
+assert(keystone.envelopeId === "02AE7E60-06B3-884D-83F2-CF612F2DFACC" && keystone.repSource === "AutoDoc" && keystone.signedContract?.url, "Keystone envelope and PDF");
+const pdfFile = await fetch(`${base}${keystone.signedContract.url}`);
+const pdfBytes = Buffer.from(await pdfFile.arrayBuffer());
+assert(pdfFile.ok && pdfBytes.subarray(0, 4).toString() === "%PDF", "signed contract downloads as a PDF");
+const duplicate = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    property_address: "10087 S 200 W Keystone, IN 46759",
+    acquisitions_rep: "Dakota",
+    docusign_envelope_id: "02AE7E60-06B3-884D-83F2-CF612F2DFACC",
+  }),
+});
+const duplicateBody = await duplicate.json();
+assert(duplicate.status === 200 && duplicateBody.deal.id === keystone.id && duplicateBody.rep_link === `/task/${keystone.repToken}`, "envelope id does not create a duplicate");
 assert(board.reps.includes("Andrew") && board.reps.includes("Dakota"), "rep list");
 const main = deals.find((deal) => deal.address === "1825 Main St");
 const webster = deals.find((deal) => deal.address === "914 W Webster St");
