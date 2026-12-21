@@ -5,7 +5,9 @@ import {
   COLUMN_MAP,
   DISPO_EMAIL,
   DISPO_LABEL,
+  HBS,
   HBS_EMAIL,
+  RETIRED_REPS,
   PURCHASE_EXITS,
   SALE_EXITS,
   TC_EMAIL,
@@ -161,7 +163,37 @@ function filesForGate(task, files) {
   });
 }
 
-export function evaluateTask(task, files) {
+export function readHttpUrl(value) {
+  const text = String(value ?? "").trim();
+  if (!text || text.length > 2048) return "";
+  try {
+    const parsed = new URL(text);
+    if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname) return parsed.toString();
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function requireHttpUrl(value, label) {
+  const text = String(value ?? "").trim();
+  if (!text) return "";
+  const safe = readHttpUrl(text);
+  if (!safe) throw httpError(400, `${label} must be an http or https link.`);
+  return safe;
+}
+
+export function evaluateTask(task, files, deal = null) {
+  if (task.template_key === "acq.arv") {
+    const saved = readHttpUrl(deal?.arv_sheet_url);
+    const filed = filesForGate(task, files);
+    if (saved || filed.length) return { satisfied: true, missing: [], auto: false };
+    return {
+      satisfied: false,
+      missing: [{ severity: "red", message: "Paste the ARV sheet link or upload the file." }],
+      auto: false,
+    };
+  }
   if (task.gate === "photos_received") {
     const photos = photoFiles(files);
     if (photos.length) return { satisfied: true, missing: [], auto: true };
@@ -440,7 +472,7 @@ function summarize(deal, tasks, files) {
   const headline = stuck && dispoFrontier.length ? dispoFrontier : frontier;
   const missing = [];
   for (const task of headline) {
-    const evaluation = evaluateTask(task, files);
+    const evaluation = evaluateTask(task, files, deal);
     for (const item of evaluation.missing) missing.push({ ...item, taskId: task.id, title: task.title });
   }
   const today = todayISO();
@@ -510,9 +542,9 @@ function presentFile(file) {
   };
 }
 
-function presentTask(task, tasks, files, users) {
+function presentTask(task, tasks, files, users, deal = null) {
   const values = parseJson(task.gate_json, {});
-  const evaluation = evaluateTask(task, files);
+  const evaluation = evaluateTask(task, files, deal);
   const assignee = users.find((user) => user.id === task.assignee_id);
   let ui = "locked";
   if (!task.applies) ui = "hidden";
@@ -708,7 +740,7 @@ export async function presentDeal(dealId) {
       path: `Property Folders/${deal.street} Property Folder`,
     },
     stages,
-    tasks: tasks.filter((task) => task.applies).map((task) => presentTask(task, tasks, files, users)),
+    tasks: tasks.filter((task) => task.applies).map((task) => presentTask(task, tasks, files, users, deal)),
     upcoming,
     files: files.map(presentFile),
     utilities,
@@ -759,11 +791,47 @@ function intOrNull(value) {
   return Math.round(number);
 }
 
+function activeRepName(value) {
+  const name = String(value || "").trim();
+  if (RETIRED_REPS.some((rep) => rep.name.toLowerCase() === name.toLowerCase())) return "Andrew";
+  return name;
+}
+
+export async function retireRemovedReps() {
+  const names = RETIRED_REPS.map((rep) => rep.name);
+  const emails = RETIRED_REPS.map((rep) => rep.email);
+  const andrew = await userByEmail("andrew@selltoltd.com");
+  const deals = await many("SELECT id, hbs_name, acquisitions_rep_email FROM deals");
+  for (const deal of deals) {
+    const retired = names.includes(deal.hbs_name) || emails.includes(String(deal.acquisitions_rep_email || "").toLowerCase());
+    if (!retired) continue;
+    await run(
+      "UPDATE deals SET hbs_name = 'Andrew', acquisitions_rep_email = 'andrew@selltoltd.com', acq_user_id = ?, updated_at = ? WHERE id = ?",
+      [andrew?.id || null, nowIso(), deal.id],
+    );
+    await run(
+      "UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND template_key LIKE 'acq.%'",
+      [andrew?.id || null, deal.id],
+    );
+  }
+  const retiredUsers = await many(
+    "SELECT id FROM users WHERE lower(email) IN (?, ?, ?)",
+    emails,
+  );
+  for (const user of retiredUsers) {
+    await run("UPDATE tasks SET assignee_id = ? WHERE assignee_id = ?", [andrew?.id || null, user.id]);
+    await run("UPDATE files SET uploaded_by = NULL WHERE uploaded_by = ?", [user.id]);
+    await run("UPDATE deals SET acq_user_id = ? WHERE acq_user_id = ?", [andrew?.id || null, user.id]);
+    await run("DELETE FROM users WHERE id = ?", [user.id]);
+  }
+}
+
 export async function createDeal(input, file, actor) {
   const street = String(input.street || input.address || "").trim();
   const zip = String(input.zip || "46802").trim();
   if (!street) throw httpError(400, "Property address is required.");
   if (!input.hbsName) throw httpError(400, "Choose the acquisitions rep.");
+  input = { ...input, hbsName: activeRepName(input.hbsName) };
   const dateUc = input.dateUc || todayISO();
   const key = normKey(street, zip);
   if (await one("SELECT id FROM deals WHERE norm_key = ?", [key])) {
@@ -923,7 +991,7 @@ export async function submitTask(dealId, taskId, actor, values, uploads) {
   await run("UPDATE tasks SET gate_json = ? WHERE id = ?", [JSON.stringify(gateState), task.id]);
   deal = await loadDeal(dealId);
   const freshTask = { ...task, gate_json: JSON.stringify(gateState) };
-  const evaluation = evaluateTask(freshTask, await loadFiles(dealId));
+  const evaluation = evaluateTask(freshTask, await loadFiles(dealId), deal);
   if (!evaluation.satisfied) {
     await recompute(dealId, actor);
     return { ok: false, missing: evaluation.missing, filed, deal: await presentDeal(dealId) };
@@ -1126,14 +1194,16 @@ export async function acqView(dealId) {
     if (!task) return null;
     const values = parseJson(task.gate_json, {});
     const file = [...files].reverse().find((item) => !item.placeholder && (item.task_id === task.id || (key === "acq.arv" && item.doc_type === "ARV")));
+    const link = key === "acq.arv" ? readHttpUrl(deal.arv_sheet_url) : key === "acq.photos" ? readHttpUrl(deal.photos_url) : "";
     return {
       id: task.id,
       key,
       title: task.title,
       instructions: task.instructions,
-      done: isDone(task),
+      done: isDone(task) || (key === "acq.arv" && (!!link || !!file)),
       values: { answer: values.answer || "", datetime: values.datetime || "", asked: values.asked || "" },
       file: file ? { id: file.id, name: file.display_name, url: `/api/files/${file.id}` } : null,
+      url: key === "acq.arv" ? readHttpUrl(deal.arv_sheet_url) : key === "acq.photos" ? readHttpUrl(deal.photos_url) : "",
     };
   }).filter(Boolean);
   const complete = steps.filter((step) => step.done).length;
@@ -1159,6 +1229,8 @@ export async function acqView(dealId) {
     additionalTerms: deal.additional_terms || "",
     envelopeId: deal.docusign_envelope_id || "",
     signedContract: signed ? { id: signed.id, name: signed.display_name, url: `/api/files/${signed.id}` } : null,
+    arvSheetUrl: readHttpUrl(deal.arv_sheet_url),
+    photosUrl: readHttpUrl(deal.photos_url),
     complete,
     total: steps.length || 3,
     ready: complete === 3 && !sent,
@@ -1166,6 +1238,36 @@ export async function acqView(dealId) {
     repToken,
     steps,
   };
+}
+
+export async function saveDealLinks(dealId, input, actor) {
+  await loadDeal(dealId);
+  const hasArv = Object.prototype.hasOwnProperty.call(input || {}, "arvSheetUrl") || Object.prototype.hasOwnProperty.call(input || {}, "arv_sheet_url");
+  const hasPhotos = Object.prototype.hasOwnProperty.call(input || {}, "photosUrl") || Object.prototype.hasOwnProperty.call(input || {}, "photos_url");
+  if (!hasArv && !hasPhotos) throw httpError(400, "Paste a link to save.");
+  if (hasArv) {
+    const url = requireHttpUrl(input.arvSheetUrl ?? input.arv_sheet_url, "The ARV sheet link");
+    await run("UPDATE deals SET arv_sheet_url = ?, updated_at = ? WHERE id = ?", [url || null, nowIso(), dealId]);
+  }
+  if (hasPhotos) {
+    const url = requireHttpUrl(input.photosUrl ?? input.photos_url, "The photos link");
+    await run("UPDATE deals SET photos_url = ?, updated_at = ? WHERE id = ?", [url || null, nowIso(), dealId]);
+  }
+  const deal = await loadDeal(dealId);
+  if (hasArv) {
+    const tasks = annotate(await loadTasks(dealId), deal);
+    const arv = tasks.find((task) => task.template_key === "acq.arv");
+    if (arv) {
+      const evaluation = evaluateTask(arv, await loadFiles(dealId), deal);
+      if (evaluation.satisfied) {
+        if (!isDone(arv)) await markComplete(arv, parseJson(arv.gate_json, {}), actor, null);
+      } else if (arv.status === "complete") {
+        await run("UPDATE tasks SET status = 'open', completed_by = NULL, completed_at = NULL WHERE id = ?", [arv.id]);
+      }
+    }
+  }
+  await recompute(dealId, actor);
+  return acqView(dealId);
 }
 
 export async function acqBoard() {
@@ -1200,6 +1302,7 @@ function isoDate(value) {
 export async function setAcqRep(dealId, hbsName) {
   const name = String(hbsName || "").trim();
   if (!name) throw httpError(400, "Choose the acquisitions rep.");
+  if (!HBS.includes(name)) throw httpError(400, "Choose an active acquisitions rep.");
   const assigned = await assigneesFor({ hbsName: name });
   await run(
     "UPDATE deals SET hbs_name = ?, acq_user_id = ?, acquisitions_rep_email = ?, rep_source = 'Manual', updated_at = ? WHERE id = ?",
@@ -1219,7 +1322,7 @@ export async function importSignedContract(input, pdf) {
   }
   const address = String(input.property_address || input.propertyAddress || "").trim();
   if (!address) throw httpError(400, "Property address is required.");
-  const rep = String(input.acquisitions_rep || input.acquisitionsRep || "").trim();
+  const rep = activeRepName(input.acquisitions_rep || input.acquisitionsRep);
   if (!rep) throw httpError(400, "Acquisitions rep is required.");
   const signed = isoDate(input.signed_date || input.signedDate);
   const source = ["AutoDoc", "REsimpli", "Manual"].includes(input.rep_source || input.repSource)

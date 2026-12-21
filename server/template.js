@@ -5,7 +5,7 @@ export const DEFAULT_TEMPLATE = [
     phase: "Acquisitions",
     sort: 10,
     title: "ARV Sheet",
-    instructions: "Upload the ARV sheet filled out with the condition of the property.",
+    instructions: "Paste the ARV sheet link, or upload the filled-out sheet.",
     gate: "form",
     required: 1,
     optional: 0,
