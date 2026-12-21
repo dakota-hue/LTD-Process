@@ -5,6 +5,8 @@ import path from "node:path";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ltd-test-"));
 process.env.LTD_PGLITE_DIR = dir;
 process.env.PORT = "0";
+process.env.MANAGER_PASSCODE = "desk-test-passcode";
+process.env.INTAKE_API_KEY = "intake-test-key";
 
 const { default: app } = await import("../server.js");
 const { default: handler, applyRequestUrl } = await import("../api/index.js");
@@ -52,15 +54,39 @@ const viaText = await viaRewrite.text();
 assert(viaRewrite.ok && viaText.startsWith("{") && !viaText.startsWith("<"), "rewritten /api/health is json");
 routed.close();
 
-const meRes = await fetch(`${base}/api/me`);
-const meText = await meRes.text();
-assert(meRes.headers.get("content-type")?.includes("application/json") && meText.startsWith("{"), "me is json");
-const me = JSON.parse(meText);
-assert(me.name === "Dev Viewer" && me.email === "dev@example.com" && me.role === "team", "signed-in viewer is the local desk user");
-const spoofed = await fetch(`${base}/api/me`, {
+const locked = await fetch(`${base}/api/deals`);
+assert(locked.status === 401, "the deal list requires the manager passcode");
+const spoofed = await fetch(`${base}/api/deals`, {
   headers: { "x-grok-user-email": "dakota@selltoltd.com", "x-user-email": "attacker@example.com" },
-}).then((res) => res.json());
-assert(spoofed.email === "dev@example.com" && spoofed.role === "team", "email headers do not choose the caller");
+});
+assert(spoofed.status === 401, "email headers do not open the desk");
+const wrong = await fetch(`${base}/api/auth/session`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ passcode: "not-the-passcode" }),
+});
+assert(wrong.status === 401, "a wrong passcode is rejected");
+const login = await fetch(`${base}/api/auth/session`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ passcode: process.env.MANAGER_PASSCODE }),
+});
+const cookies = typeof login.headers.getSetCookie === "function" ? login.headers.getSetCookie() : [];
+const cookie = cookies.map((item) => item.split(";")[0]).join("; ");
+assert(login.ok && cookie.includes("ltd_manager="), "manager passcode sets a session cookie");
+assert(/HttpOnly/i.test(cookies.join(" ")) && /SameSite=Lax/i.test(cookies.join(" ")), "session cookie is HttpOnly and SameSite=Lax");
+const nativeFetch = globalThis.fetch;
+globalThis.fetch = (url, options = {}) => {
+  if (cookie && String(url).startsWith(base)) {
+    const headers = new Headers(options.headers || {});
+    if (!headers.has("cookie")) headers.set("cookie", cookie);
+    options = { ...options, headers };
+  }
+  return nativeFetch(url, options);
+};
+const meRes = await fetch(`${base}/api/me`);
+const me = await meRes.json();
+assert(meRes.ok && me.role === "manager" && me.name === "Manager", "the passcode opens a manager session");
 
 const board = await fetch(`${base}/api/deals`).then((res) => res.json());
 const { deals } = board;
@@ -69,12 +95,13 @@ const keystone = deals.find((deal) => deal.address.includes("Keystone"));
 assert(keystone && keystone.seller === "Mark Thornburgh" && keystone.price === 8000 && keystone.earnestMoney === 100, "Keystone contract is auto-filled");
 assert(keystone.buyer.includes("LTD PG Management") && keystone.closing === "30 days" && keystone.dueDiligence === "14 calendar days", "Keystone terms");
 assert(keystone.envelopeId === "02AE7E60-06B3-884D-83F2-CF612F2DFACC" && keystone.repSource === "AutoDoc" && keystone.signedContract?.url, "Keystone envelope and PDF");
+assert(keystone.repToken.length >= 32, "rep links use a long unguessable token");
 const pdfFile = await fetch(`${base}${keystone.signedContract.url}`);
 const pdfBytes = Buffer.from(await pdfFile.arrayBuffer());
 assert(pdfFile.ok && pdfBytes.subarray(0, 4).toString() === "%PDF", "signed contract downloads as a PDF");
 const duplicate = await fetch(`${base}/api/intake/signed-contract`, {
   method: "POST",
-  headers: { "Content-Type": "application/json" },
+  headers: { "Content-Type": "application/json", "x-intake-key": process.env.INTAKE_API_KEY },
   body: JSON.stringify({
     property_address: "10087 S 200 W Keystone, IN 46759",
     acquisitions_rep: "Dakota",
@@ -216,6 +243,29 @@ assert(unlisted.rep === "Andrew", "AE & DA is reassigned to Andrew");
 const { many } = await import("./db.js");
 const dakota = await many("SELECT role FROM users WHERE lower(email) = ?", ["dakota@selltoltd.com"]);
 assert(dakota[0]?.role === "manager", "Dakota Bailey remains a manager");
+const openDesk = await nativeFetch(`${base}/api/deals`);
+assert(openDesk.status === 401, "a rep token is not a manager session");
+const other = deals.find((deal) => deal.id !== keystone.id);
+const scoped = await nativeFetch(`${base}/api/task/${keystone.repToken}`);
+const scopedBody = await scoped.json();
+assert(scoped.ok && scopedBody.id === keystone.id && scopedBody.address.includes("Keystone"), "a rep link opens only its deal");
+assert(String(scopedBody.signedContract?.url || "").startsWith(`/api/task/${encodeURIComponent(keystone.repToken)}/files/`), "the rep contract link stays on that deal");
+const keystoneFileId = String(keystone.signedContract.url).split("/").pop();
+const crossed = await nativeFetch(`${base}/api/task/${other.repToken}/files/${keystoneFileId}`);
+assert(crossed.status === 404, "a rep link cannot download another deal's contract");
+const ownFile = await nativeFetch(`${base}${scopedBody.signedContract.url}`);
+const ownBytes = Buffer.from(await ownFile.arrayBuffer());
+assert(ownFile.ok && ownBytes.subarray(0, 4).toString() === "%PDF", "a rep can download that deal's contract");
+const exportCsv = await nativeFetch(`${base}/api/export/inbox.csv`);
+const zip = await nativeFetch(`${base}/api/deals/${other.id}/zip`);
+const otherDeal = await nativeFetch(`${base}/api/deals/${other.id}`);
+assert(exportCsv.status === 401 && zip.status === 401 && otherDeal.status === 401, "a rep link cannot export or open another deal");
+const intakeClosed = await nativeFetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ property_address: "1 Secret St", acquisitions_rep: "Andrew", docusign_envelope_id: "INTAKE-CLOSED" }),
+});
+assert(intakeClosed.status === 401, "contract intake requires its own key");
 
 const page = await fetch(`${base}/task/${createdBody.repToken}`);
 const pageText = await page.text();

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { many, run } from "./db.js";
-import { createDeal, ensureTemplate, importSignedContract, retireRemovedReps, saveDealLinks, submitTask } from "./logic.js";
+import { createDeal, ensureTemplate, importSignedContract, retireRemovedReps, saveDealLinks, submitTask, upgradeRepTokens } from "./logic.js";
 
 const USERS = [
   ["Dakota Bailey", "dakota@selltoltd.com", "manager", "Principal", "Dakota", "", ""],
@@ -42,6 +42,7 @@ export async function seed() {
   if (dealCount > 0) {
     await importKeystone();
     await retireRemovedReps();
+    await upgradeRepTokens();
     return false;
   }
 
@@ -63,6 +64,7 @@ export async function seed() {
 
   await importKeystone();
   await retireRemovedReps();
+  await upgradeRepTokens();
   return true;
 }
 
