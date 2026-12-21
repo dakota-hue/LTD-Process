@@ -78,7 +78,24 @@ function shell(body, share = false) {
     values.answer = "yes";
     values.datetime = input.value;
     if (!values.datetime) return;
-    await saveStep(input.dataset.deal, input.dataset.when, input.dataset.key, values, null, false);
+    await saveStep(input.dataset.deal, input.dataset.when, input.dataset.key, values, null, input.dataset.share === "1");
+  }));
+  document.querySelectorAll("[data-link]").forEach((input) => {
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      saveLinkField(input);
+    });
+    input.addEventListener("blur", () => saveLinkField(input));
+  });
+  document.querySelectorAll("[data-save-link]").forEach((button) => button.addEventListener("click", () => {
+    const input = document.querySelector(`[data-link="${button.dataset.saveLink}"][data-deal="${button.dataset.deal}"]`);
+    if (input) saveLinkField(input);
+  }));
+  document.querySelectorAll("[data-edit-link]").forEach((button) => button.addEventListener("click", () => {
+    state.editing = { ...(state.editing || {}), [`${button.dataset.deal}:${button.dataset.editLink}`]: true };
+    state.highlight = Number(button.dataset.deal);
+    renderBoard();
   }));
   wireDrops();
 }
@@ -105,7 +122,7 @@ function prettyDate(value) {
 }
 
 function dealCard(deal) {
-  const reps = state.reps.length ? state.reps : ["Andrew", "Dakota", "Devin", "Nadine", "Dominick"];
+  const reps = state.reps.length ? state.reps : ["Andrew", "Dakota", "Dominick", "Jonny"];
   const progress = deal.sent ? "Sent to TC" : deal.ready ? "3/3 Ready for TC" : `${deal.complete}/3`;
   const secondary = [
     detail("Buyer", deal.buyer),
@@ -187,13 +204,17 @@ function stepCard(deal, step, index, share) {
     return `
       <section class="step">
         <h2><span><i class="num">${index + 1}</i>ARV Sheet</span>${step.done ? `<span class="check">Complete</span>` : ""}</h2>
-        <p class="sub">Upload the ARV sheet filled out with the condition of the property.</p>
+        <p class="sub">Paste the ARV sheet link. A saved link or an uploaded file completes this step.</p>
+        ${linkField(deal, "arv", deal.arvSheetUrl || step.url, "Paste ARV sheet link (https://...)", "Open ARV Sheet", share)}
         ${step.file ? `<p class="fileline"><a href="${esc(step.file.url)}">${esc(step.file.name)}</a><span class="check">On file</span></p>` : ""}
-        <label class="drop" data-drop="${step.id}">
-          <strong>${step.file ? "Replace the ARV sheet" : "Drop the ARV sheet here"}</strong>
-          <span>or click to choose a file</span>
-          <input data-file="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" type="file" hidden />
-        </label>
+        <details class="upload-alt">
+          <summary>Or upload a file</summary>
+          <label class="drop" data-drop="${step.id}">
+            <strong>${step.file ? "Replace the ARV sheet" : "Drop the ARV sheet here"}</strong>
+            <span>or click to choose a file</span>
+            <input data-file="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" type="file" hidden />
+          </label>
+        </details>
       </section>
     `;
   }
@@ -210,7 +231,39 @@ function stepCard(deal, step, index, share) {
         <button class="toggle ${step.values.asked === "yes" ? "on-yes" : ""}" type="button" data-choice="asked-yes" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Yes</button>
         <button class="toggle ${step.values.asked === "no" ? "on-no" : ""}" type="button" data-choice="asked-no" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">No</button>
       </div>` : ""}
+      ${step.key === "acq.photos" ? linkField(deal, "photos", deal.photosUrl || step.url, "Photos link (optional)", "Open Photos", share) : ""}
     </section>
+  `;
+}
+
+function safeLink(value) {
+  const text = String(value || "").trim();
+  if (!/^https?:\/\//i.test(text)) return "";
+  try {
+    const parsed = new URL(text);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+function linkField(deal, field, saved, placeholder, openLabel, share) {
+  const url = safeLink(saved);
+  const editing = !url || state.editing?.[`${deal.id}:${field}`];
+  if (!editing) {
+    return `
+      <p class="saved-link">
+        <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(openLabel)}</a>
+        <button class="linkish" type="button" data-edit-link="${field}" data-deal="${deal.id}">Edit</button>
+      </p>
+    `;
+  }
+  return `
+    <div class="link-row">
+      <input data-link="${field}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" data-saved="${esc(url)}" type="url" inputmode="url" placeholder="${esc(placeholder)}" value="${esc(url)}" />
+      <button class="ghost save-link" type="button" data-save-link="${field}" data-deal="${deal.id}">Save</button>
+    </div>
   `;
 }
 
@@ -322,6 +375,37 @@ function wireDrops() {
 
 async function sendFile(input, file) {
   await saveStep(input.dataset.deal, input.dataset.file, input.dataset.key, {}, file, input.dataset.share === "1");
+}
+
+async function saveLinkField(input) {
+  if (input.dataset.saving === "1") return;
+  const field = input.dataset.link;
+  const value = input.value.trim();
+  const saved = input.dataset.saved || "";
+  if (value === saved || (!value && !saved)) return;
+  if (value && !safeLink(value)) {
+    toast("Paste a link that starts with http:// or https://");
+    return;
+  }
+  input.dataset.saving = "1";
+  try {
+    const share = input.dataset.share === "1";
+    const url = share ? `/api/task/${state.route.token}/links` : `/api/deals/${input.dataset.deal}/links`;
+    const body = field === "arv" ? { arvSheetUrl: value } : { photosUrl: value };
+    const { data } = await api(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
+    if (state.editing) delete state.editing[`${data.id}:${field}`];
+    state.highlight = data.id;
+    toast(value ? "Link saved" : "Link cleared");
+    renderBoard();
+  } catch (error) {
+    input.dataset.saving = "";
+    toast(error.message);
+  }
 }
 
 async function changeRep(select) {

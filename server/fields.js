@@ -23,7 +23,13 @@ export const LEAD_SOURCES = [
 ];
 
 export const HBS = [
-  "Andrew", "LTD", "Kane", "Jonny", "Dakota", "AE & DA", "Devin", "Nadine", "Ryan", "Mike", "Dominick",
+  "Andrew", "LTD", "Kane", "Jonny", "Dakota", "AE & DA", "Mike", "Dominick",
+];
+
+export const RETIRED_REPS = [
+  { name: "Nadine", email: "nadine@selltoltd.com" },
+  { name: "Devin", email: "devin@selltoltd.com" },
+  { name: "Ryan", email: "ryan@selltoltd.com" },
 ];
 
 export const TC_NAMES = ["Derek", "Zach", "Jonny", "Ryan", "Rocelie"];
@@ -82,9 +88,6 @@ export const HBS_EMAIL = {
   Jonny: "jonny@selltoltd.com",
   Dakota: "dakota@selltoltd.com",
   "AE & DA": "dakota@selltoltd.com",
-  Devin: "devin@selltoltd.com",
-  Nadine: "nadine@selltoltd.com",
-  Ryan: "ryan@selltoltd.com",
   Mike: "mike@selltoltd.com",
   Dominick: "dominick@selltoltd.com",
 };

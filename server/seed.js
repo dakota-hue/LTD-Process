@@ -3,13 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { many, run } from "./db.js";
 import { buildPdf } from "./pdf.js";
-import { createDeal, ensureTemplate, importSignedContract, submitTask } from "./logic.js";
+import { createDeal, ensureTemplate, importSignedContract, retireRemovedReps, submitTask } from "./logic.js";
 
 const USERS = [
   ["Dakota Bailey", "dakota@selltoltd.com", "manager", "Principal", "Dakota", "", ""],
   ["Andrew Eytcheson", "andrew@selltoltd.com", "acquisitions", "Home Buying Specialist", "Andrew", "", ""],
-  ["Nadine Nicole", "nadine@selltoltd.com", "acquisitions", "Home Buying Specialist", "Nadine", "", ""],
-  ["Devin", "devin@selltoltd.com", "acquisitions", "Home Buying Specialist", "Devin", "", ""],
   ["Dominick", "dominick@selltoltd.com", "acquisitions", "Home Buying Specialist", "Dominick", "", ""],
 ];
 
@@ -44,14 +42,15 @@ export async function seed() {
 
   if (dealCount > 0) {
     await importKeystone();
+    await retireRemovedReps();
     return false;
   }
 
   const samples = [
     { street: "1825 Main St", hbsName: "Andrew", purchasePrice: 72000, dateUc: "2026-12-15" },
     { street: "914 W Webster St", hbsName: "Dakota", purchasePrice: 64000, dateUc: "2026-12-11", arv: true },
-    { street: "2408 Crescent Ave", hbsName: "Nadine", purchasePrice: 89500, dateUc: "2026-12-09", arv: true, photos: { answer: "yes", datetime: "2026-12-19T10:00" }, house: { answer: "no", asked: "yes" } },
-    { street: "610 E Lewis St", hbsName: "Devin", purchasePrice: 78000, dateUc: "2026-12-08", arv: true, photos: { answer: "no", asked: "yes" } },
+    { street: "2408 Crescent Ave", hbsName: "Andrew", purchasePrice: 89500, dateUc: "2026-12-09", arv: true, photos: { answer: "yes", datetime: "2026-12-19T10:00" }, house: { answer: "no", asked: "yes" } },
+    { street: "610 E Lewis St", hbsName: "Dakota", purchasePrice: 78000, dateUc: "2026-12-08", arv: true, photos: { answer: "no", asked: "yes" } },
   ];
 
   for (const sample of samples) {
@@ -67,6 +66,7 @@ export async function seed() {
   }
 
   await importKeystone();
+  await retireRemovedReps();
   return true;
 }
 

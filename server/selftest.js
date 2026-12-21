@@ -83,7 +83,9 @@ const duplicate = await fetch(`${base}/api/intake/signed-contract`, {
 });
 const duplicateBody = await duplicate.json();
 assert(duplicate.status === 200 && duplicateBody.deal.id === keystone.id && duplicateBody.rep_link === `/task/${keystone.repToken}`, "envelope id does not create a duplicate");
-assert(board.reps.includes("Andrew") && board.reps.includes("Dakota"), "rep list");
+assert(board.reps.includes("Andrew") && board.reps.includes("Dakota") && board.reps.includes("Jonny") && board.reps.includes("Dominick"), "rep list");
+assert(!["Devin", "Nadine", "Ryan"].some((name) => board.reps.includes(name)), "retired reps are not listed");
+assert(!deals.some((deal) => ["Devin", "Nadine", "Ryan"].includes(deal.rep)), "deals are not assigned to retired reps");
 const main = deals.find((deal) => deal.address === "1825 Main St");
 const webster = deals.find((deal) => deal.address === "914 W Webster St");
 const crescent = deals.find((deal) => deal.address === "2408 Crescent Ave");
@@ -153,6 +155,54 @@ assert(drive.ok && driveBody.blocked && /Nothing was sent/.test(driveBody.error)
 const sheet = await fetch(`${base}/api/integrations/sheet-write`, { method: "POST" });
 const sheetBody = await sheet.json();
 assert(sheet.ok && sheetBody.blocked && /Nothing was sent/.test(sheetBody.error), "sheet write stays off");
+
+const linked = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "88 Link Ave", hbsName: "Dakota", purchasePrice: "61000", dateUc: "2026-12-18" }),
+});
+const linkedBody = await linked.json();
+const badArv = await fetch(`${base}/api/deals/${linkedBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "javascript:alert(1)" }),
+});
+assert(badArv.status === 400, "javascript ARV links are rejected");
+const arvLink = await fetch(`${base}/api/deals/${linkedBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/arv-sheet" }),
+});
+const arvLinkBody = await arvLink.json();
+assert(arvLink.ok && arvLinkBody.arvSheetUrl.startsWith("https://docs.google.com/") && arvLinkBody.steps.find((step) => step.key === "acq.arv").done, "ARV link completes step 1");
+const photosOnly = await fetch(`${base}/api/deals/${linkedBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ photosUrl: "https://drive.google.com/drive/folders/photos" }),
+});
+const photosOnlyBody = await photosOnly.json();
+assert(photosOnly.ok && photosOnlyBody.photosUrl.startsWith("https://drive.google.com/") && !photosOnlyBody.steps.find((step) => step.key === "acq.photos").done, "photos link saves without completing the photos gate");
+const photosStep = linkedBody.steps.find((step) => step.key === "acq.photos");
+const houseStep = linkedBody.steps.find((step) => step.key === "acq.openhouse");
+await fetch(`${base}/api/deals/${linkedBody.id}/tasks/${photosStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "no", asked: "yes" }),
+});
+const linkedReady = await fetch(`${base}/api/deals/${linkedBody.id}/tasks/${houseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "yes", datetime: "2026-12-21T11:00" }),
+});
+const linkedReadyBody = await linkedReady.json();
+assert(linkedReady.ok && linkedReadyBody.deal.ready && linkedReadyBody.deal.photosUrl, "ARV link and a blank-safe photos link unlock Push to TC");
+
+const { run } = await import("./db.js");
+const { retireRemovedReps } = await import("./logic.js");
+await run("UPDATE deals SET hbs_name = 'Nadine', acquisitions_rep_email = 'nadine@selltoltd.com' WHERE id = ?", [main.id]);
+await retireRemovedReps();
+const reassigned = await fetch(`${base}/api/deals/${main.id}`).then((res) => res.json());
+assert(reassigned.rep === "Andrew", "a retired rep is reassigned to Andrew");
 
 const page = await fetch(`${base}/task/${createdBody.repToken}`);
 const pageText = await page.text();

@@ -20,6 +20,7 @@ import {
   dealByRepToken,
   importSignedContract,
   setAcqRep,
+  saveDealLinks,
   ensureTemplate,
   externalWritesEnabled,
   httpError,
@@ -160,6 +161,11 @@ export async function buildApp() {
     broadcast();
     res.json(deal);
   }));
+  app.post("/api/deals/:id/links", asyncRoute(async (req, res) => {
+    const deal = await saveDealLinks(Number(req.params.id), req.body || {}, req.actor);
+    broadcast();
+    res.json(deal);
+  }));
   app.post("/api/deals/:id/sent", asyncRoute(async (req, res) => {
     const deal = req.body?.undo
       ? await undoSentToTc(Number(req.params.id))
@@ -170,6 +176,12 @@ export async function buildApp() {
   app.get("/api/task/:token", asyncRoute(async (req, res) => {
     const deal = await dealByRepToken(req.params.token);
     res.json(await acqView(deal.id));
+  }));
+  app.post("/api/task/:token/links", asyncRoute(async (req, res) => {
+    const deal = await dealByRepToken(req.params.token);
+    const saved = await saveDealLinks(deal.id, req.body || {}, req.actor);
+    broadcast();
+    res.json(saved);
   }));
   app.post("/api/task/:token/submit", acceptFile, asyncRoute(async (req, res) => {
     const deal = await dealByRepToken(req.params.token);
