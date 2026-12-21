@@ -2,8 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { many, run } from "./db.js";
-import { buildPdf } from "./pdf.js";
-import { createDeal, ensureTemplate, importSignedContract, retireRemovedReps, submitTask } from "./logic.js";
+import { createDeal, ensureTemplate, importSignedContract, retireRemovedReps, saveDealLinks, submitTask } from "./logic.js";
 
 const USERS = [
   ["Dakota Bailey", "dakota@selltoltd.com", "manager", "Principal", "Dakota", "", ""],
@@ -48,19 +47,16 @@ export async function seed() {
 
   const samples = [
     { street: "1825 Main St", hbsName: "Andrew", purchasePrice: 72000, dateUc: "2026-12-15" },
-    { street: "914 W Webster St", hbsName: "Dakota", purchasePrice: 64000, dateUc: "2026-12-11", arv: true },
-    { street: "2408 Crescent Ave", hbsName: "Andrew", purchasePrice: 89500, dateUc: "2026-12-09", arv: true, photos: { answer: "yes", datetime: "2026-12-19T10:00" }, house: { answer: "no", asked: "yes" } },
-    { street: "610 E Lewis St", hbsName: "Dakota", purchasePrice: 78000, dateUc: "2026-12-08", arv: true, photos: { answer: "no", asked: "yes" } },
+    { street: "914 W Webster St", hbsName: "Andrew", purchasePrice: 64000, dateUc: "2026-12-11", arvUrl: "https://docs.google.com/spreadsheets/d/webster-arv" },
+    { street: "2408 Crescent Ave", hbsName: "Andrew", purchasePrice: 89500, dateUc: "2026-12-09", arvUrl: "https://docs.google.com/spreadsheets/d/crescent-arv", photos: { answer: "yes", datetime: "2026-12-19T10:00" }, house: { answer: "no", asked: "yes" } },
+    { street: "610 E Lewis St", hbsName: "Andrew", purchasePrice: 78000, dateUc: "2026-12-08", arvUrl: "https://docs.google.com/spreadsheets/d/lewis-arv", photos: { answer: "no", asked: "yes" } },
   ];
 
   for (const sample of samples) {
     const actor = await actorFor(sample.hbsName);
     const deal = await createDeal(sample, null, actor);
     const step = (key) => deal.steps.find((item) => item.key === key);
-    if (sample.arv) {
-      const pdf = buildPdf(["ARV sheet", sample.street, "Property condition is filled out on the sheet"]);
-      await submitTask(deal.id, step("acq.arv").id, actor, {}, [{ buffer: pdf, originalname: "ARV.pdf", mimetype: "application/pdf" }]);
-    }
+    if (sample.arvUrl) await saveDealLinks(deal.id, { arvSheetUrl: sample.arvUrl }, actor);
     if (sample.photos) await submitTask(deal.id, step("acq.photos").id, actor, sample.photos, []);
     if (sample.house) await submitTask(deal.id, step("acq.openhouse").id, actor, sample.house, []);
   }
@@ -77,7 +73,7 @@ async function importKeystone() {
     await importSignedContract({
       property_address: "10087 S 200 W Keystone, IN 46759",
       contract_type: "Real Property Purchase Agreement",
-      acquisitions_rep: "Dakota",
+      acquisitions_rep: "Andrew",
       acquisitions_rep_email: "dakota@selltoltd.com",
       rep_source: "AutoDoc",
       seller_name: "Mark Thornburgh",
