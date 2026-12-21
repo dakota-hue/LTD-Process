@@ -266,6 +266,42 @@ const intakeClosed = await nativeFetch(`${base}/api/intake/signed-contract`, {
   body: JSON.stringify({ property_address: "1 Secret St", acquisitions_rep: "Andrew", docusign_envelope_id: "INTAKE-CLOSED" }),
 });
 assert(intakeClosed.status === 401, "contract intake requires its own key");
+const intakeHeaders = { "Content-Type": "application/json", "x-intake-key": process.env.INTAKE_API_KEY };
+const firstMain = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: intakeHeaders,
+  body: JSON.stringify({
+    property_address: "123 main st",
+    acquisitions_rep: "Andrew",
+    seller_name: "test tester",
+    docusign_envelope_id: "ENV-123-MAIN-A",
+  }),
+});
+const firstMainBody = await firstMain.json();
+const secondMain = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: intakeHeaders,
+  body: JSON.stringify({
+    property_address: "123 main st",
+    acquisitions_rep: "Andrew",
+    seller_name: "test tester",
+    docusign_envelope_id: "ENV-123-MAIN-B",
+  }),
+});
+const secondMainBody = await secondMain.json();
+assert(firstMain.status === 201 && secondMain.status === 201 && firstMainBody.deal.id !== secondMainBody.deal.id, "a new envelope for the same address is created");
+const repeatMain = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: intakeHeaders,
+  body: JSON.stringify({
+    property_address: "123 main st",
+    acquisitions_rep: "Andrew",
+    seller_name: "test tester",
+    docusign_envelope_id: "ENV-123-MAIN-A",
+  }),
+});
+const repeatMainBody = await repeatMain.json();
+assert(repeatMain.status === 200 && repeatMainBody.deal.id === firstMainBody.deal.id && repeatMainBody.rep_link === firstMainBody.rep_link, "the same envelope stays one deal");
 
 const page = await fetch(`${base}/task/${createdBody.repToken}`);
 const pageText = await page.text();
