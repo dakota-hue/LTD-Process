@@ -6,8 +6,17 @@ import express from "express";
 import multer from "multer";
 import { fileURLToPath } from "node:url";
 import { asBuffer, many, one, run } from "./db.js";
-import { getIdentity } from "../cursor/identity.js";
-import { publicActor, actorFromRequest } from "./identity.js";
+import { publicActor } from "./identity.js";
+import {
+  MANAGER,
+  clearManagerSession,
+  contractPdf,
+  managerFromCookie,
+  requireFileBudget,
+  requireIntakeKey,
+  requireZipBudget,
+  startManagerSession,
+} from "./access.js";
 import { CATEGORIES, PROFILE_FIELDS, SECTIONS } from "./fields.js";
 import { HBS } from "./fields.js";
 import {
@@ -88,6 +97,16 @@ function asyncRoute(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 }
 
+function sendStoredFile(res, file) {
+  const name = String(file.display_name || "file").replace(/["\r\n\\]/g, "");
+  const ext = name.split(".").pop()?.toLowerCase();
+  const types = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
+  res.setHeader("Content-Type", types[ext] || "application/octet-stream");
+  res.setHeader("Content-Disposition", `attachment; filename="${name}"`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.send(asBuffer(file.content));
+}
+
 function parsePayload(body) {
   if (!body?.payload) return body || {};
   try {
@@ -113,16 +132,37 @@ export async function buildApp() {
 
   app.use(asyncRoute(async (req, res, next) => {
     const routePath = req.path.toLowerCase();
-    if (!routePath.startsWith("/api/") || routePath === "/api/health" || routePath === "/api/intake/signed-contract") {
+    if (!routePath.startsWith("/api/")) {
       next();
       return;
     }
-    req.actor = await actorFromRequest(req);
     res.setHeader("Cache-Control", "private, no-store");
+    if (
+      routePath === "/api/health"
+      || routePath === "/api/auth/session"
+      || routePath.startsWith("/api/task/")
+      || routePath === "/api/intake/signed-contract"
+    ) {
+      next();
+      return;
+    }
+    const actor = await managerFromCookie(req);
+    if (!actor) throw httpError(401, "Enter the manager passcode.");
+    req.actor = actor;
     next();
   }));
 
   app.get("/api/health", (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.post("/api/auth/session", asyncRoute(async (req, res) => {
+    await startManagerSession(req, res);
+    res.json({ ok: true, manager: publicActor(MANAGER) });
+  }));
+
+  app.post("/api/auth/logout", (_req, res) => {
+    clearManagerSession(res);
     res.json({ ok: true });
   });
 
@@ -141,17 +181,8 @@ export async function buildApp() {
   app.get("/api/deals", asyncRoute(async (req, res) => res.json({ deals: await acqBoard(), reps: HBS })));
   app.get("/api/deals/:id", asyncRoute(async (req, res) => res.json(await acqView(Number(req.params.id)))));
   app.post("/api/intake/signed-contract", asyncRoute(async (req, res) => {
-    const identity = await getIdentity(req);
-    if (!identity.verified || (identity.kind !== "person" && identity.kind !== "key")) {
-      throw httpError(401, "Sign in to open the deal desk.");
-    }
-    let pdf = null;
-    if (req.body?.signed_contract_pdf_base64) {
-      pdf = {
-        buffer: Buffer.from(req.body.signed_contract_pdf_base64, "base64"),
-        filename: req.body.signed_contract_filename || "Signed Contract.pdf",
-      };
-    }
+    requireIntakeKey(req);
+    const pdf = contractPdf(req.body);
     const result = await importSignedContract(req.body || {}, pdf);
     if (result.created) broadcast();
     res.status(result.created ? 201 : 200).json({ deal: result.deal, rep_link: result.rep_link });
@@ -174,23 +205,44 @@ export async function buildApp() {
     res.json(deal);
   }));
   app.get("/api/task/:token", asyncRoute(async (req, res) => {
+    requireFileBudget(req);
     const deal = await dealByRepToken(req.params.token);
-    res.json(await acqView(deal.id));
+    res.json(await acqView(deal.id, req.params.token));
   }));
   app.post("/api/task/:token/links", asyncRoute(async (req, res) => {
     const deal = await dealByRepToken(req.params.token);
-    const saved = await saveDealLinks(deal.id, req.body || {}, req.actor);
+    await saveDealLinks(deal.id, req.body || {}, null);
     broadcast();
-    res.json(saved);
+    res.json(await acqView(deal.id, req.params.token));
+  }));
+  app.post("/api/task/:token/sent", asyncRoute(async (req, res) => {
+    const deal = await dealByRepToken(req.params.token);
+    if (req.body?.undo) await undoSentToTc(deal.id);
+    else await markSentToTc(deal.id);
+    broadcast();
+    res.json(await acqView(deal.id, req.params.token));
+  }));
+  app.get("/api/task/:token/files/:fileId", asyncRoute(async (req, res) => {
+    requireFileBudget(req);
+    const deal = await dealByRepToken(req.params.token);
+    const file = await one(
+      "SELECT display_name, content, doc_type, deal_id FROM files WHERE id = ?",
+      [Number(req.params.fileId)],
+    );
+    if (!file?.content || Number(file.deal_id) !== Number(deal.id) || file.doc_type !== "Signed Contract") {
+      res.status(404).json({ error: "File not found." });
+      return;
+    }
+    sendStoredFile(res, file);
   }));
   app.post("/api/task/:token/submit", acceptFile, asyncRoute(async (req, res) => {
     const deal = await dealByRepToken(req.params.token);
-    const view = await acqView(deal.id);
+    const view = await acqView(deal.id, req.params.token);
     const step = view.steps.find((item) => item.key === (req.body.step || req.body.key) || item.id === Number(req.body.taskId));
     if (!step) throw httpError(404, "Step not found.");
-    const result = await submitTask(deal.id, step.id, req.actor, parsePayload(req.body), req.files || []);
+    const result = await submitTask(deal.id, step.id, null, parsePayload(req.body), req.files || []);
     broadcast();
-    res.status(result.ok ? 200 : 422).json({ ...result, deal: await acqView(deal.id) });
+    res.status(result.ok ? 200 : 422).json({ ...result, deal: await acqView(deal.id, req.params.token) });
   }));
 
   app.post("/api/deals", acceptFile, asyncRoute(async (req, res) => {
@@ -266,6 +318,7 @@ export async function buildApp() {
   }));
 
   app.get("/api/deals/:id/zip", asyncRoute(async (req, res) => {
+    requireZipBudget(req);
     const deal = await one("SELECT * FROM deals WHERE id = ?", [Number(req.params.id)]);
     if (!deal) return res.status(404).json({ error: "Deal not found." });
     const files = await many("SELECT display_name, content FROM files WHERE deal_id = ?", [deal.id]);
@@ -294,14 +347,10 @@ export async function buildApp() {
   }));
 
   app.get("/api/files/:id", asyncRoute(async (req, res) => {
+    requireFileBudget(req);
     const file = await one("SELECT display_name, content FROM files WHERE id = ?", [Number(req.params.id)]);
     if (!file?.content) return res.status(404).json({ error: "File not found." });
-    const name = String(file.display_name || "file").replace(/["\r\n]/g, "");
-    const ext = name.split(".").pop()?.toLowerCase();
-    const types = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
-    res.setHeader("Content-Type", types[ext] || "application/octet-stream");
-    res.setHeader("Content-Disposition", `attachment; filename="${name}"`);
-    res.send(asBuffer(file.content));
+    sendStoredFile(res, file);
   }));
 
   app.get("/api/tasks/mine", asyncRoute(async (req, res) => res.json(await myTasks(req.actor.id))));
