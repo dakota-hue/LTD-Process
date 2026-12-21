@@ -122,7 +122,7 @@ function prettyDate(value) {
 }
 
 function dealCard(deal) {
-  const reps = state.reps.length ? state.reps : ["Andrew", "Dakota", "Dominick", "Jonny"];
+  const reps = (state.reps.length ? state.reps : ["Andrew", "Dominick", "Jonny"]).filter((rep) => !["Dakota", "AE", "DA", "AE & DA"].includes(rep));
   const progress = deal.sent ? "Sent to TC" : deal.ready ? "3/3 Ready for TC" : `${deal.complete}/3`;
   const secondary = [
     detail("Buyer", deal.buyer),
@@ -177,7 +177,8 @@ function sentDeals() {
 function renderBoard() {
   const deals = activeDeals();
   const sent = sentDeals();
-  const reps = ["all", ...new Set(state.deals.map((deal) => deal.rep).filter(Boolean))];
+  const hidden = new Set(["Dakota", "AE", "DA", "AE & DA", "Devin", "Nadine", "Ryan"]);
+  const reps = ["all", ...new Set(state.deals.map((deal) => deal.rep).filter((rep) => rep && !hidden.has(rep)))];
   shell(`
     <div class="page-head">
       <div>
@@ -204,17 +205,8 @@ function stepCard(deal, step, index, share) {
     return `
       <section class="step">
         <h2><span><i class="num">${index + 1}</i>ARV Sheet</span>${step.done ? `<span class="check">Complete</span>` : ""}</h2>
-        <p class="sub">Paste the ARV sheet link. A saved link or an uploaded file completes this step.</p>
+        <p class="sub">Paste the link to the filled-out ARV sheet.</p>
         ${linkField(deal, "arv", deal.arvSheetUrl || step.url, "Paste ARV sheet link (https://...)", "Open ARV Sheet", share)}
-        ${step.file ? `<p class="fileline"><a href="${esc(step.file.url)}">${esc(step.file.name)}</a><span class="check">On file</span></p>` : ""}
-        <details class="upload-alt">
-          <summary>Or upload a file</summary>
-          <label class="drop" data-drop="${step.id}">
-            <strong>${step.file ? "Replace the ARV sheet" : "Drop the ARV sheet here"}</strong>
-            <span>or click to choose a file</span>
-            <input data-file="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" type="file" hidden />
-          </label>
-        </details>
       </section>
     `;
   }

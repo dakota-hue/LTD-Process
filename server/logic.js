@@ -8,6 +8,7 @@ import {
   HBS,
   HBS_EMAIL,
   RETIRED_REPS,
+  UNLISTED_REPS,
   PURCHASE_EXITS,
   SALE_EXITS,
   TC_EMAIL,
@@ -185,12 +186,10 @@ function requireHttpUrl(value, label) {
 
 export function evaluateTask(task, files, deal = null) {
   if (task.template_key === "acq.arv") {
-    const saved = readHttpUrl(deal?.arv_sheet_url);
-    const filed = filesForGate(task, files);
-    if (saved || filed.length) return { satisfied: true, missing: [], auto: false };
+    if (readHttpUrl(deal?.arv_sheet_url)) return { satisfied: true, missing: [], auto: false };
     return {
       satisfied: false,
-      missing: [{ severity: "red", message: "Paste the ARV sheet link or upload the file." }],
+      missing: [{ severity: "red", message: "Paste the ARV sheet link." }],
       auto: false,
     };
   }
@@ -263,7 +262,8 @@ export async function ensureTemplate() {
     await run(insert, [task.key, task.stage, task.phase, task.sort, task.title, task.instructions, task.gate, JSON.stringify(task.config || {}), task.required ? 1 : 0, task.optional ? 1 : 0, task.branch, task.parallel, task.skipDispo ? 1 : 0, task.unlockWith, task.category, task.docType]);
   }
   }
-  await run("UPDATE template_tasks SET parallel = 'acq', instructions = ? WHERE template_key = 'acq.arv'", [DEFAULT_TEMPLATE[0].instructions]);
+  await run("UPDATE template_tasks SET parallel = 'acq', instructions = ?, config = ? WHERE template_key = 'acq.arv'", [DEFAULT_TEMPLATE[0].instructions, JSON.stringify(DEFAULT_TEMPLATE[0].config || {})]);
+  await run("UPDATE tasks SET instructions = ? WHERE template_key = 'acq.arv'", [DEFAULT_TEMPLATE[0].instructions]);
   await run("UPDATE template_tasks SET parallel = 'acq' WHERE template_key IN ('acq.photos', 'acq.openhouse')");
   await run("UPDATE tasks SET parallel = 'acq' WHERE template_key IN ('acq.arv', 'acq.photos', 'acq.openhouse')");
 }
@@ -793,12 +793,14 @@ function intOrNull(value) {
 
 function activeRepName(value) {
   const name = String(value || "").trim();
-  if (RETIRED_REPS.some((rep) => rep.name.toLowerCase() === name.toLowerCase())) return "Andrew";
+  const retired = RETIRED_REPS.some((rep) => rep.name.toLowerCase() === name.toLowerCase());
+  const unlisted = UNLISTED_REPS.some((rep) => rep.toLowerCase() === name.toLowerCase());
+  if (retired || unlisted) return "Andrew";
   return name;
 }
 
 export async function retireRemovedReps() {
-  const names = RETIRED_REPS.map((rep) => rep.name);
+  const names = [...RETIRED_REPS.map((rep) => rep.name), ...UNLISTED_REPS];
   const emails = RETIRED_REPS.map((rep) => rep.email);
   const andrew = await userByEmail("andrew@selltoltd.com");
   const deals = await many("SELECT id, hbs_name, acquisitions_rep_email FROM deals");
@@ -1200,7 +1202,7 @@ export async function acqView(dealId) {
       key,
       title: task.title,
       instructions: task.instructions,
-      done: isDone(task) || (key === "acq.arv" && (!!link || !!file)),
+      done: key === "acq.arv" ? !!link : isDone(task),
       values: { answer: values.answer || "", datetime: values.datetime || "", asked: values.asked || "" },
       file: file ? { id: file.id, name: file.display_name, url: `/api/files/${file.id}` } : null,
       url: key === "acq.arv" ? readHttpUrl(deal.arv_sheet_url) : key === "acq.photos" ? readHttpUrl(deal.photos_url) : "",
