@@ -143,7 +143,6 @@ export async function buildApp() {
       || routePath === "/api/auth/session"
       || routePath === "/api/auth/setup"
       || routePath === "/api/auth/setup-status"
-      || routePath.startsWith("/api/task/")
       || routePath === "/api/intake/signed-contract"
     ) {
       next();

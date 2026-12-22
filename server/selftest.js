@@ -254,20 +254,43 @@ const repeatMain = await fetch(`${base}/api/intake/signed-contract`, {
 const repeatMainBody = await repeatMain.json();
 assert(repeatMain.status === 200 && repeatMainBody.deal.id === firstMainBody.deal.id, "the same envelope stays one deal");
 
-const scoped = await nativeFetch(`${base}/api/task/${importedBody.deal.repToken}`);
+const openTask = await nativeFetch(`${base}/api/task/${importedBody.deal.repToken}`);
+const openTaskBody = await openTask.json().catch(() => ({}));
+assert(openTask.status === 401 && !openTaskBody.seller && !openTaskBody.address, "a signed-out request cannot read a deal through a rep link");
+const openTaskFile = await nativeFetch(`${base}/api/task/${importedBody.deal.repToken}/files/${fileId}`);
+assert(openTaskFile.status === 401, "a signed-out request cannot download a contract through a rep link");
+const openTaskLinks = await nativeFetch(`${base}/api/task/${importedBody.deal.repToken}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/leaked-arv" }),
+});
+assert(openTaskLinks.status === 401, "a signed-out request cannot update a checklist through a rep link");
+const openTaskSubmit = await nativeFetch(`${base}/api/task/${importedBody.deal.repToken}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ step: "acq.photos", answer: "no", asked: "yes" }),
+});
+assert(openTaskSubmit.status === 401, "a signed-out request cannot submit a checklist step through a rep link");
+const openTaskSent = await nativeFetch(`${base}/api/task/${importedBody.deal.repToken}/sent`, { method: "POST" });
+assert(openTaskSent.status === 401, "a signed-out request cannot push a deal to TC through a rep link");
+
+const scoped = await fetch(`${base}/api/task/${importedBody.deal.repToken}`);
 const scopedBody = await scoped.json();
-assert(scoped.ok && scopedBody.id === importedBody.deal.id, "a rep link opens only its deal");
+assert(scoped.ok && scopedBody.id === importedBody.deal.id, "a signed-in account can open a deal through its rep link");
 assert(String(scopedBody.signedContract?.url || "").startsWith(`/api/task/${importedBody.deal.repToken}/files/`), "the rep contract link stays on that deal");
-const crossed = await nativeFetch(`${base}/api/task/${createdBody.repToken}/files/${fileId}`);
+const crossed = await fetch(`${base}/api/task/${createdBody.repToken}/files/${fileId}`);
 assert(crossed.status === 404, "a rep link cannot download another deal's contract");
-const ownFile = await nativeFetch(`${base}${scopedBody.signedContract.url}`);
-assert(ownFile.ok, "a rep can download that deal's contract");
+const ownFile = await fetch(`${base}${scopedBody.signedContract.url}`);
+assert(ownFile.ok, "a signed-in account can download that deal's contract");
 const exportCsv = await nativeFetch(`${base}/api/export/inbox.csv`);
 const zip = await nativeFetch(`${base}/api/deals/${createdBody.id}/zip`);
-assert(exportCsv.status === 401 && zip.status === 401, "a rep link cannot export or open another deal");
+assert(exportCsv.status === 401 && zip.status === 401, "a signed-out request cannot export or open another deal");
 
 const page = await fetch(`${base}/task/${createdBody.repToken}`);
 assert(page.ok && (await page.text()).includes("LTD Process"), "rep link page is the app shell");
+const appSource = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+assert(appSource.includes("if (error.status === 401)") && appSource.includes("await renderLock()"), "a signed-out rep link shows the sign-in screen");
+assert(!appSource.includes('error.status === 401 && state.route?.name !== "share"'), "sign-in after a rep link returns to that deal page");
 
 server.close();
 if (failed) {
