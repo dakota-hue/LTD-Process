@@ -4,7 +4,6 @@ import { httpError } from "./logic.js";
 
 const COOKIE = "ltd_session";
 const WEEK = 14 * 24 * 60 * 60;
-const hits = new Map();
 
 export function sameSecret(given, expected) {
   const left = createHash("sha256").update(String(given ?? ""), "utf8").digest();
@@ -12,15 +11,13 @@ export function sameSecret(given, expected) {
   return timingSafeEqual(left, right);
 }
 
-export function allowRate(key, limit, windowMs = 10 * 60 * 1000) {
+export async function allowRate(key, limit, windowMs = 10 * 60 * 1000) {
   const now = Date.now();
-  const recent = (hits.get(key) || []).filter((at) => now - at < windowMs);
-  if (recent.length >= limit) {
-    hits.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  hits.set(key, recent);
+  const since = now - windowMs;
+  await run("DELETE FROM rate_hits WHERE at < ?", [since]);
+  const row = await one("SELECT COUNT(*)::int AS n FROM rate_hits WHERE bucket = ? AND at >= ?", [key, since]);
+  if (Number(row?.n || 0) >= limit) return false;
+  await run("INSERT INTO rate_hits (bucket, at) VALUES (?, ?)", [key, now]);
   return true;
 }
 
@@ -151,7 +148,7 @@ async function setSession(res, userId) {
 }
 
 export async function startAccountSession(req, res) {
-  if (!allowRate(`login:${clientKey(req)}`, 8)) throw httpError(429, "Too many attempts. Wait a few minutes.");
+  if (!await allowRate(`login:${clientKey(req)}`, 8)) throw httpError(429, "Too many attempts. Wait a few minutes.");
   const email = cleanEmail(req.body?.email);
   const user = email ? await one("SELECT * FROM users WHERE lower(email) = ?", [email]) : null;
   if (!user || !passwordMatches(req.body?.password, user.password_salt, user.password_hash)) {
@@ -168,7 +165,7 @@ export function requireSetupCode(given) {
 }
 
 export async function finishSetup(req, res) {
-  if (!allowRate(`setup:${clientKey(req)}`, 5)) throw httpError(429, "Too many attempts. Wait a few minutes.");
+  if (!await allowRate(`setup:${clientKey(req)}`, 5)) throw httpError(429, "Too many attempts. Wait a few minutes.");
   if (await passwordAccountCount()) throw httpError(409, "The manager account is already set up.");
   requireSetupCode(req.body?.setupCode);
   const id = await createFirstManager(req.body || {});
@@ -179,25 +176,29 @@ export function clearAccountSession(res) {
   res.setHeader("Set-Cookie", `${COOKIE}=; ${cookieFlags()}; Max-Age=0`);
 }
 
-export function requireIntakeKey(req) {
+export async function requireIntakeKey(req) {
   const expected = process.env.INTAKE_API_KEY?.trim() || "";
   if (!expected) throw httpError(503, "Contract intake is not configured.");
   const header = String(req.headers["x-intake-key"] || "");
   const authorization = String(req.headers.authorization || "");
   const bearer = authorization.toLowerCase().startsWith("bearer ") ? authorization.slice(7).trim() : "";
   const given = header || bearer;
-  if (!allowRate(`intake-ip:${clientKey(req)}`, 20) || !allowRate(`intake-key:${createHash("sha256").update(given).digest("hex")}`, 20)) {
+  if (!await allowRate(`intake-ip:${clientKey(req)}`, 20) || !await allowRate(`intake-key:${createHash("sha256").update(given).digest("hex")}`, 20)) {
     throw httpError(429, "Too many contract uploads. Wait a few minutes.");
   }
   if (!given || !sameSecret(given, expected)) throw httpError(401, "Contract intake was not accepted.");
 }
 
-export function requireFileBudget(req) {
-  if (!allowRate(`files:${clientKey(req)}`, 40)) throw httpError(429, "Too many file requests. Wait a few minutes.");
+export async function requireFileBudget(req) {
+  if (!await allowRate(`files:${clientKey(req)}`, 40)) throw httpError(429, "Too many file requests. Wait a few minutes.");
 }
 
-export function requireZipBudget(req) {
-  if (!allowRate(`zip:${clientKey(req)}`, 4)) throw httpError(429, "Too many folder downloads. Wait a few minutes.");
+export async function requireZipBudget(req) {
+  if (!await allowRate(`zip:${clientKey(req)}`, 4)) throw httpError(429, "Too many folder downloads. Wait a few minutes.");
+}
+
+export async function requireRepBudget(req) {
+  if (!await allowRate(`rep:${clientKey(req)}`, 30)) throw httpError(429, "Too many checklist updates. Wait a few minutes.");
 }
 
 export function contractPdf(body) {

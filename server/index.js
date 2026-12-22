@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { asBuffer, many, one, run } from "./db.js";
 import { publicActor } from "./identity.js";
 import {
+  allowRate,
   actorFromCookie,
   addTeamAccount,
   clearAccountSession,
@@ -17,6 +18,7 @@ import {
   passwordAccountCount,
   requireFileBudget,
   requireIntakeKey,
+  requireRepBudget,
   requireZipBudget,
   startAccountSession,
 } from "./access.js";
@@ -61,8 +63,6 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 8 * 1024 * 1024, files: 1 },
 });
-const uploadHits = new Map();
-
 function acceptFile(req, res, next) {
   upload.array("files", 1)(req, res, (error) => {
     if (error) {
@@ -78,16 +78,14 @@ function acceptFile(req, res, next) {
       return;
     }
     const key = String(req.actor?.id || req.ip || "anon");
-    const now = Date.now();
-    const recent = (uploadHits.get(key) || []).filter((at) => now - at < 10 * 60 * 1000);
-    if (recent.length >= 8) {
-      res.status(429).json({ error: "Too many uploads. Wait a few minutes and try again." });
-      return;
-    }
-    recent.push(now);
-    uploadHits.set(key, recent);
-    req.file = req.files?.[0];
-    next();
+    allowRate(`upload:${key}`, 8).then((allowed) => {
+      if (!allowed) {
+        res.status(429).json({ error: "Too many uploads. Wait a few minutes and try again." });
+        return;
+      }
+      req.file = req.files?.[0];
+      next();
+    }).catch(next);
   });
 }
 const listeners = new Set();
@@ -206,7 +204,7 @@ export async function buildApp() {
   app.get("/api/deals", asyncRoute(async (req, res) => res.json({ deals: await acqBoard(), reps: HBS })));
   app.get("/api/deals/:id", asyncRoute(async (req, res) => res.json(await acqView(Number(req.params.id)))));
   app.post("/api/intake/signed-contract", asyncRoute(async (req, res) => {
-    requireIntakeKey(req);
+    await requireIntakeKey(req);
     const pdf = contractPdf(req.body);
     const result = await importSignedContract(req.body || {}, pdf);
     if (result.created) broadcast();
@@ -237,17 +235,19 @@ export async function buildApp() {
     res.json(deal);
   }));
   app.get("/api/task/:token", asyncRoute(async (req, res) => {
-    requireFileBudget(req);
+    await requireFileBudget(req);
     const deal = await dealByRepToken(req.params.token);
     res.json(await acqView(deal.id, req.params.token));
   }));
   app.post("/api/task/:token/links", asyncRoute(async (req, res) => {
+    await requireRepBudget(req);
     const deal = await dealByRepToken(req.params.token);
     await saveDealLinks(deal.id, req.body || {}, null);
     broadcast();
     res.json(await acqView(deal.id, req.params.token));
   }));
   app.post("/api/task/:token/sent", asyncRoute(async (req, res) => {
+    await requireRepBudget(req);
     const deal = await dealByRepToken(req.params.token);
     if (req.body?.undo) await undoSentToTc(deal.id);
     else await markSentToTc(deal.id);
@@ -255,7 +255,7 @@ export async function buildApp() {
     res.json(await acqView(deal.id, req.params.token));
   }));
   app.get("/api/task/:token/files/:fileId", asyncRoute(async (req, res) => {
-    requireFileBudget(req);
+    await requireFileBudget(req);
     const deal = await dealByRepToken(req.params.token);
     if (!isFileToken(req.params.fileId)) {
       res.status(404).json({ error: "File not found." });
@@ -272,6 +272,7 @@ export async function buildApp() {
     sendStoredFile(res, file);
   }));
   app.post("/api/task/:token/submit", acceptFile, asyncRoute(async (req, res) => {
+    await requireRepBudget(req);
     const deal = await dealByRepToken(req.params.token);
     const view = await acqView(deal.id, req.params.token);
     const step = view.steps.find((item) => item.key === (req.body.step || req.body.key) || item.id === Number(req.body.taskId));
@@ -354,7 +355,7 @@ export async function buildApp() {
   }));
 
   app.get("/api/deals/:id/zip", asyncRoute(async (req, res) => {
-    requireZipBudget(req);
+    await requireZipBudget(req);
     const deal = await one("SELECT * FROM deals WHERE id = ?", [Number(req.params.id)]);
     if (!deal) return res.status(404).json({ error: "Deal not found." });
     const files = await many("SELECT display_name, content FROM files WHERE deal_id = ?", [deal.id]);
@@ -383,7 +384,7 @@ export async function buildApp() {
   }));
 
   app.get("/api/files/:id", asyncRoute(async (req, res) => {
-    requireFileBudget(req);
+    await requireFileBudget(req);
     if (!isFileToken(req.params.id)) return res.status(404).json({ error: "File not found." });
     const file = await one("SELECT display_name, content FROM files WHERE public_id = ?", [String(req.params.id)]);
     if (!file?.content) return res.status(404).json({ error: "File not found." });
