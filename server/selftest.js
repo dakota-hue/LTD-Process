@@ -7,6 +7,7 @@ process.env.LTD_PGLITE_DIR = dir;
 process.env.PORT = "0";
 process.env.INTAKE_API_KEY = "intake-test-key";
 delete process.env.MANAGER_PASSCODE;
+process.env.MANAGER_SETUP_CODE = "one-time-setup-code";
 
 const { default: app } = await import("../server.js");
 const { default: handler, applyRequestUrl } = await import("../api/index.js");
@@ -52,16 +53,28 @@ assert(guessed.status === 401, "an unauthenticated file download is rejected");
 
 const status = await fetch(`${base}/api/auth/setup-status`).then((res) => res.json());
 assert(status.needsSetup === true, "a fresh desk asks for the first manager account");
-const setup = await fetch(`${base}/api/auth/setup`, {
+const setupMissing = await fetch(`${base}/api/auth/setup`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ name: "Desk Manager", email: "manager@example.com", password: "correct-horse" }),
+});
+assert(setupMissing.status === 401, "setup without the setup code is rejected");
+const setupWrong = await fetch(`${base}/api/auth/setup`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name: "Desk Manager", email: "manager@example.com", password: "correct-horse", setupCode: "wrong-code" }),
+});
+assert(setupWrong.status === 401, "a wrong setup code is rejected");
+const setup = await fetch(`${base}/api/auth/setup`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name: "Desk Manager", email: "manager@example.com", password: "correct-horse", setupCode: process.env.MANAGER_SETUP_CODE }),
 });
 assert(setup.status === 201, "the first manager account can be created");
 const setupAgain = await fetch(`${base}/api/auth/setup`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ name: "Other", email: "other@example.com", password: "correct-horse" }),
+  body: JSON.stringify({ name: "Other", email: "other@example.com", password: "correct-horse", setupCode: process.env.MANAGER_SETUP_CODE }),
 });
 assert(setupAgain.status === 409, "public signup closes after the first manager");
 
