@@ -41,7 +41,7 @@ async function api(url, options = {}) {
   return { status: res.status, data };
 }
 
-function toast(message, undo) {
+function toast(message, undo, holdMs) {
   document.querySelectorAll(".toast").forEach((node) => node.remove());
   const node = document.createElement("div");
   node.className = "toast";
@@ -55,7 +55,8 @@ function toast(message, undo) {
     node.append(" ", button);
   }
   document.body.appendChild(node);
-  setTimeout(() => node.remove(), undo ? 6000 : 2400);
+  const hold = holdMs || (undo || String(message).length > 80 ? 10000 : 2400);
+  setTimeout(() => node.remove(), hold);
 }
 
 function shell(body, share = false, signedIn = true) {
@@ -517,7 +518,7 @@ async function markSent(event) {
     state.highlight = undone.data.id;
     render();
     toast("Back on the list");
-  });
+  }, data.emailStatus?.sent ? undefined : 10000);
 }
 
 function handoffNote(status) {
@@ -534,7 +535,11 @@ async function resendHandoff(event) {
     body: JSON.stringify({ resend: true }),
   });
   const status = data.emailStatus;
-  toast(status?.sent ? `Handoff email sent to ${status.to}` : (status?.reason || "The handoff email could not be sent."));
+  toast(
+    status?.sent ? `Handoff email sent to ${status.to}` : (status?.reason || "The handoff email could not be sent."),
+    null,
+    status?.sent ? undefined : 10000,
+  );
 }
 
 async function boot() {

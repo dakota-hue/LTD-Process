@@ -180,8 +180,9 @@ label { display: grid; gap: 0.35rem; font-size: 0.92rem; }
 .banner strong { color: var(--success); }
 .toast {
   position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%);
-  background: var(--elevated); border: 1px solid var(--border); border-radius: 999px;
-  padding: 0.55rem 0.9rem;
+  background: var(--elevated); border: 1px solid var(--border); border-radius: 12px;
+  padding: 0.55rem 0.9rem; max-width: min(36rem, calc(100vw - 2rem));
+  white-space: normal; line-height: 1.35;
 }
 .empty { color: var(--muted-foreground); padding: 2rem 0; }
 .task-list { display: grid; gap: 0.7rem; }
