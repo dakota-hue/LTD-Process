@@ -361,11 +361,11 @@ export async function saveBufferFile({ deal, task, actor, buffer, originalName, 
   const info = await run(`
     INSERT INTO files (
       deal_id, task_id, category, doc_type, display_name, stored_name, rel_path, drive_path, mime, size,
-      placeholder, uploaded_by, uploaded_at, content
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      placeholder, uploaded_by, uploaded_at, content, public_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `, [
     deal.id, task?.id || null, cat, type, display, stored, "", drivePathFor(deal.street, type),
-    mime || "application/pdf", buffer.length, placeholder ? 1 : 0, actor?.id || null, nowIso(), buffer,
+    mime || "application/pdf", buffer.length, placeholder ? 1 : 0, actor?.id || null, nowIso(), buffer, crypto.randomUUID(),
   ]);
   return await one(`SELECT ${FILE_COLUMNS} FROM files WHERE id = ?`, [Number(info.lastInsertRowid)]);
 }
@@ -538,7 +538,7 @@ function presentFile(file) {
     size: file.size,
     placeholder: !!file.placeholder,
     uploadedAt: file.uploaded_at,
-    url: `/api/files/${file.id}`,
+    url: `/api/files/${file.public_id || file.id}`,
   };
 }
 
@@ -1220,7 +1220,7 @@ export async function acqView(dealId, scopeToken = "") {
       instructions: task.instructions,
       done: key === "acq.arv" ? !!link : isDone(task),
       values: { answer: values.answer || "", datetime: values.datetime || "", asked: values.asked || "" },
-      file: file ? { id: file.id, name: file.display_name, url: fileUrl(file.id) } : null,
+      file: file ? { id: file.public_id, name: file.display_name, url: fileUrl(file.public_id) } : null,
       url: key === "acq.arv" ? readHttpUrl(deal.arv_sheet_url) : key === "acq.photos" ? readHttpUrl(deal.photos_url) : "",
     };
   }).filter(Boolean);
@@ -1246,7 +1246,7 @@ export async function acqView(dealId, scopeToken = "") {
     occupancy: deal.occupancy || "",
     additionalTerms: deal.additional_terms || "",
     envelopeId: deal.docusign_envelope_id || "",
-    signedContract: signed ? { id: signed.id, name: signed.display_name, url: fileUrl(signed.id) } : null,
+    signedContract: signed?.public_id ? { id: signed.public_id, name: signed.display_name, url: fileUrl(signed.public_id) } : null,
     arvSheetUrl: readHttpUrl(deal.arv_sheet_url),
     photosUrl: readHttpUrl(deal.photos_url),
     complete,
