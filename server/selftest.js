@@ -182,15 +182,6 @@ const formatted = formatHandoffEmail({
 assert(formatted.subject === "TC Handoff: 419 W Pontiac St (Andrew)", "handoff subject names the property and rep");
 assert(formatted.text.includes("ARV sheet: https://docs.google.com/spreadsheets/d/pontiac-arv") && formatted.text.includes("Did you ask? Yes") && formatted.html.includes("Open this deal in LTD Process"), "handoff email includes the checklist and desk link");
 assert(!formatted.text.includes("Seller email:"), "blank handoff fields are omitted");
-const resent = await fetch(`${base}/api/deals/${createdBody.id}/sent`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ resend: true }),
-});
-const resentBody = await resent.json();
-assert(resent.ok && resentBody.sent && resentBody.emailStatus?.sent === false, "resend reports email status without changing the handoff");
-assert(/Resend API key/.test(resentBody.emailStatus.reason || ""), "resend repeats the missing-key reason");
-
 const mocked = await fetch(`${base}/api/deals`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -215,9 +206,26 @@ await fetch(`${base}/api/deals/${mockedBody.id}/tasks/${mockHouse.id}/submit`, {
   body: JSON.stringify({ answer: "yes", datetime: "2026-12-20T15:30" }),
 });
 const priorFetch = globalThis.fetch;
+const { resetHandoffDomainCache } = await import("./handoff-email.js");
 process.env.RESEND_API_KEY = "re_test_key";
+resetHandoffDomainCache();
+let domainLookups = 0;
+let lastFrom = "";
 globalThis.fetch = async (url, options = {}) => {
-  if (String(url).startsWith("https://api.resend.com/")) {
+  const target = String(url);
+  if (target.startsWith("https://api.resend.com/domains")) {
+    domainLookups += 1;
+    return new Response(JSON.stringify({
+      object: "list",
+      data: [
+        { name: "other.example", status: "verified" },
+        { name: "selltoltd.com", status: "verified" },
+        { name: "pending.example", status: "pending" },
+      ],
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  if (target.startsWith("https://api.resend.com/emails")) {
+    lastFrom = JSON.parse(options.body || "{}").from || "";
     return new Response(JSON.stringify({
       statusCode: 403,
       name: "validation_error",
@@ -229,14 +237,69 @@ globalThis.fetch = async (url, options = {}) => {
 const rejected = await fetch(`${base}/api/deals/${mockedBody.id}/sent`, { method: "POST" });
 const rejectedBody = await rejected.json();
 assert(rejected.ok && rejectedBody.sent, "a Resend rejection still leaves the deal pushed to TC");
+assert(lastFrom === "LTD Process <deals@selltoltd.com>", "a verified selltoltd.com domain is used as the from address");
+assert(domainLookups === 1, "verified domains are looked up before sending");
 assert(
   rejectedBody.emailStatus?.sent === false
     && /Resend rejected the handoff email \(403\)/.test(rejectedBody.emailStatus.reason || "")
     && /You can only send testing emails to your own email address/.test(rejectedBody.emailStatus.reason || ""),
   "push to TC shows the exact Resend rejection",
 );
+
+const cachedDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "14 Cache Mail St", hbsName: "Andrew", purchasePrice: "42000", dateUc: "2026-12-17" }),
+});
+const cachedBody = await cachedDeal.json();
+await fetch(`${base}/api/deals/${cachedBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/cache-arv" }),
+});
+await fetch(`${base}/api/deals/${cachedBody.id}/tasks/${cachedBody.steps.find((step) => step.key === "acq.photos").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "no", asked: "yes" }),
+});
+await fetch(`${base}/api/deals/${cachedBody.id}/tasks/${cachedBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "yes", datetime: "2026-12-20T15:30" }),
+});
+await fetch(`${base}/api/deals/${cachedBody.id}/sent`, { method: "POST" });
+assert(domainLookups === 1, "verified domains stay cached for 10 minutes");
+
+process.env.TC_HANDOFF_FROM = "LTD Process <handoff@selltoltd.com>";
+resetHandoffDomainCache();
+const explicitDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "16 From Mail St", hbsName: "Andrew", purchasePrice: "43000", dateUc: "2026-12-17" }),
+});
+const explicitBody = await explicitDeal.json();
+await fetch(`${base}/api/deals/${explicitBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/from-arv" }),
+});
+await fetch(`${base}/api/deals/${explicitBody.id}/tasks/${explicitBody.steps.find((step) => step.key === "acq.photos").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "no", asked: "yes" }),
+});
+await fetch(`${base}/api/deals/${explicitBody.id}/tasks/${explicitBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "yes", datetime: "2026-12-20T15:30" }),
+});
+await fetch(`${base}/api/deals/${explicitBody.id}/sent`, { method: "POST" });
+assert(lastFrom === "LTD Process <handoff@selltoltd.com>", "TC_HANDOFF_FROM overrides the verified domain");
+assert(domainLookups === 1, "an explicit from address skips the domain lookup");
+delete process.env.TC_HANDOFF_FROM;
 globalThis.fetch = priorFetch;
 delete process.env.RESEND_API_KEY;
+resetHandoffDomainCache();
 
 const badArv = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
   method: "POST",
@@ -339,6 +402,7 @@ assert(page.ok && (await page.text()).includes("LTD Process"), "rep link page is
 const appSource = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
 assert(appSource.includes("if (error.status === 401)") && appSource.includes("await renderLock()"), "a signed-out rep link shows the sign-in screen");
 assert(!appSource.includes('error.status === 401 && state.route?.name !== "share"'), "sign-in after a rep link returns to that deal page");
+assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resend"), "the desk has no Resend TC Email button");
 
 server.close();
 if (failed) {

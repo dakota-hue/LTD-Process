@@ -220,13 +220,6 @@ export async function buildApp() {
     res.json(deal);
   }));
   app.post("/api/deals/:id/sent", asyncRoute(async (req, res) => {
-    if (req.body?.resend) {
-      const { resendHandoffEmail } = await import("./handoff-email.js");
-      const deal = await acqView(Number(req.params.id));
-      deal.emailStatus = await resendHandoffEmail(deal.id);
-      res.json(deal);
-      return;
-    }
     const deal = req.body?.undo
       ? await undoSentToTc(Number(req.params.id))
       : await markSentToTc(Number(req.params.id));
@@ -248,10 +241,17 @@ export async function buildApp() {
   app.post("/api/task/:token/sent", asyncRoute(async (req, res) => {
     await requireRepBudget(req);
     const deal = await dealByRepToken(req.params.token);
-    if (req.body?.undo) await undoSentToTc(deal.id);
-    else await markSentToTc(deal.id);
+    if (req.body?.undo) {
+      await undoSentToTc(deal.id);
+      broadcast();
+      res.json(await acqView(deal.id, req.params.token));
+      return;
+    }
+    const sent = await markSentToTc(deal.id);
     broadcast();
-    res.json(await acqView(deal.id, req.params.token));
+    const view = await acqView(deal.id, req.params.token);
+    view.emailStatus = sent.emailStatus;
+    res.json(view);
   }));
   app.get("/api/task/:token/files/:fileId", asyncRoute(async (req, res) => {
     await requireFileBudget(req);
