@@ -379,7 +379,7 @@ async function render() {
     }
     renderBoard();
   } catch (error) {
-    if (error.status === 401 && state.route?.name !== "share") {
+    if (error.status === 401) {
       await renderLock();
       return;
     }
