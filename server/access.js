@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { one, run } from "./db.js";
-import { httpError } from "./logic.js";
+import { dealByRepToken, emailForRep, httpError } from "./logic.js";
+import { HBS_EMAIL } from "./fields.js";
 
 const COOKIE = "ltd_session";
 const WEEK = 14 * 24 * 60 * 60;
@@ -144,7 +145,7 @@ export async function actorFromCookie(req) {
   return { ...user, source: "account" };
 }
 
-async function setSession(res, userId) {
+export async function setSession(res, userId) {
   const exp = Date.now() + WEEK * 1000;
   const body = Buffer.from(JSON.stringify({ uid: userId, exp })).toString("base64url");
   const sig = createHmac("sha256", await sessionSecret()).update(body).digest("base64url");
@@ -221,4 +222,228 @@ export function contractPdf(body) {
 
 export function isFileToken(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ""));
+}
+
+const AUTH_LINK_MS = 60 * 60 * 1000;
+const GENERIC_SETUP = "If that email is on the team list, we sent a setup link. Check your inbox.";
+const GENERIC_RESET = "If that email is on the team list, we sent a password reset link. Check your inbox.";
+
+function hasPassword(user) {
+  return !!(user?.password_hash && String(user.password_hash).trim());
+}
+
+function requireMatchingPassword(password, confirm) {
+  const text = requirePassword(password);
+  if (text !== String(confirm || "")) throw httpError(400, "Passwords do not match.");
+  return text;
+}
+
+function hashToken(token) {
+  return createHash("sha256").update(String(token || ""), "utf8").digest("hex");
+}
+
+async function userByEmail(email) {
+  const clean = cleanEmail(email);
+  if (!clean) return null;
+  return one("SELECT * FROM users WHERE lower(email) = ?", [clean]);
+}
+
+async function knownRepIdentity(email) {
+  const clean = cleanEmail(email);
+  if (!clean.includes("@")) return null;
+  const user = await userByEmail(clean);
+  if (user) {
+    return {
+      email: clean,
+      name: String(user.name || "").trim() || clean,
+      hbsName: String(user.hbs_name || "").trim(),
+      role: user.role === "manager" ? "manager" : "team",
+      hasPassword: hasPassword(user),
+    };
+  }
+  const mapped = Object.entries(HBS_EMAIL).find(([, value]) => String(value).toLowerCase() === clean);
+  if (mapped) {
+    return { email: clean, name: mapped[0], hbsName: mapped[0], role: "team", hasPassword: false };
+  }
+  const saved = await one("SELECT name, email FROM reps WHERE lower(email) = ?", [clean]);
+  if (saved?.name) {
+    return { email: clean, name: saved.name, hbsName: saved.name, role: "team", hasPassword: false };
+  }
+  const deal = await one(
+    "SELECT hbs_name FROM deals WHERE lower(acquisitions_rep_email) = ? AND hbs_name IS NOT NULL AND hbs_name <> '' ORDER BY id DESC LIMIT 1",
+    [clean],
+  );
+  if (deal?.hbs_name) {
+    return { email: clean, name: deal.hbs_name, hbsName: deal.hbs_name, role: "team", hasPassword: false };
+  }
+  return null;
+}
+
+async function saveRepPassword({ name, email, hbsName, password, allowReset }) {
+  const clean = cleanEmail(email);
+  const secret = hashPassword(requirePassword(password));
+  const display = String(name || "").trim() || clean;
+  const existing = await userByEmail(clean);
+  if (existing && hasPassword(existing) && !allowReset) {
+    throw httpError(409, "This login is already set up. Sign in instead.");
+  }
+  if (existing) {
+    const role = existing.role === "manager" ? "manager" : "team";
+    const linked = role === "manager" ? "" : (String(hbsName || existing.hbs_name || "").trim());
+    await run(
+      "UPDATE users SET name = ?, role = ?, title = ?, hbs_name = ?, password_hash = ?, password_salt = ? WHERE id = ?",
+      [display, role, role === "manager" ? "Manager" : "Team", linked, secret.hash, secret.salt, existing.id],
+    );
+    return existing.id;
+  }
+  const info = await run(
+    "INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code, password_hash, password_salt) VALUES (?, ?, 'team', 'Team', ?, '', '', ?, ?)",
+    [display, clean, String(hbsName || "").trim(), secret.hash, secret.salt],
+  );
+  return Number(info.lastInsertRowid);
+}
+
+export async function taskLoginStatus(token) {
+  const deal = await dealByRepToken(token);
+  const name = String(deal.hbs_name || "").trim();
+  const email = cleanEmail(await emailForRep(name, deal.acquisitions_rep_email));
+  const user = email ? await userByEmail(email) : null;
+  const manager = user?.role === "manager";
+  return {
+    needsSetup: !!email && !hasPassword(user) && !manager,
+    name,
+    email,
+  };
+}
+
+export async function completeTaskSetup(req, res, token) {
+  if (!await allowRate(`task-setup:${clientKey(req)}`, 5)) throw httpError(429, "Too many attempts. Wait a few minutes.");
+  const status = await taskLoginStatus(token);
+  if (!status.needsSetup) throw httpError(409, "This login is already set up. Sign in instead.");
+  const password = requireMatchingPassword(req.body?.password, req.body?.confirm ?? req.body?.passwordConfirm);
+  const name = String(req.body?.name || status.name || "").trim() || status.name;
+  const userId = await saveRepPassword({
+    name,
+    email: status.email,
+    hbsName: status.name,
+    password,
+    allowReset: false,
+  });
+  await setSession(res, userId);
+  const user = await one("SELECT id, name, email, role, title, hbs_name FROM users WHERE id = ?", [userId]);
+  return user;
+}
+
+async function issueAuthToken(email, purpose) {
+  const token = randomBytes(32).toString("base64url");
+  const expires = new Date(Date.now() + AUTH_LINK_MS).toISOString();
+  await run(
+    "UPDATE auth_tokens SET used_at = ? WHERE lower(email) = ? AND used_at IS NULL",
+    [new Date().toISOString(), email],
+  );
+  await run(
+    "INSERT INTO auth_tokens (email, token_hash, purpose, expires_at) VALUES (?, ?, ?, ?)",
+    [email, hashToken(token), purpose, expires],
+  );
+  return token;
+}
+
+export async function requestAuthLink(req) {
+  if (!await allowRate(`auth-link:${clientKey(req)}`, 5)) throw httpError(429, "Too many attempts. Wait a few minutes.");
+  const purpose = req.body?.purpose === "reset" ? "reset" : "setup";
+  const generic = purpose === "reset" ? GENERIC_RESET : GENERIC_SETUP;
+  const email = cleanEmail(req.body?.email);
+  if (email) {
+    const emailKey = `auth-link-email:${createHash("sha256").update(email).digest("hex")}`;
+    if (!await allowRate(emailKey, 3)) throw httpError(429, "Too many attempts. Wait a few minutes.");
+  }
+  const identity = email ? await knownRepIdentity(email) : null;
+  if (identity) {
+    const sendPurpose = purpose === "reset" && identity.hasPassword
+      ? "reset"
+      : (!identity.hasPassword ? "setup" : "");
+    if (sendPurpose) {
+      try {
+        const token = await issueAuthToken(identity.email, sendPurpose);
+        const { sendAuthEmail } = await import("./handoff-email.js");
+        await sendAuthEmail({
+          to: identity.email,
+          name: identity.name,
+          purpose: sendPurpose,
+          token,
+        });
+      } catch (error) {
+        console.error("Auth link email failed", error);
+      }
+    }
+  }
+  return { ok: true, message: generic };
+}
+
+async function authTokenRow(token) {
+  const value = String(token || "").trim();
+  if (value.length < 20) return null;
+  return one(
+    "SELECT id, email, purpose, expires_at, used_at FROM auth_tokens WHERE token_hash = ?",
+    [hashToken(value)],
+  );
+}
+
+function tokenIsOpen(row) {
+  if (!row || row.used_at) return false;
+  const expires = Date.parse(row.expires_at);
+  return Number.isFinite(expires) && expires > Date.now();
+}
+
+export async function peekAuthLink(token) {
+  const row = await authTokenRow(token);
+  if (!tokenIsOpen(row)) throw httpError(404, "This setup link is invalid or has expired.");
+  const identity = await knownRepIdentity(row.email);
+  return {
+    ok: true,
+    purpose: row.purpose === "reset" ? "reset" : "setup",
+    email: row.email,
+    name: identity?.name || row.email,
+  };
+}
+
+export async function claimAuthLink(req, res) {
+  if (!await allowRate(`auth-claim:${clientKey(req)}`, 8)) throw httpError(429, "Too many attempts. Wait a few minutes.");
+  const row = await authTokenRow(req.body?.token);
+  if (!tokenIsOpen(row)) throw httpError(404, "This setup link is invalid or has expired.");
+  const identity = await knownRepIdentity(row.email);
+  if (!identity) throw httpError(404, "This setup link is invalid or has expired.");
+  const password = requireMatchingPassword(req.body?.password, req.body?.confirm ?? req.body?.passwordConfirm);
+  const allowReset = row.purpose === "reset";
+  if (!allowReset && identity.hasPassword) throw httpError(409, "This login is already set up. Sign in instead.");
+  const userId = await saveRepPassword({
+    name: String(req.body?.name || identity.name || "").trim() || identity.name,
+    email: identity.email,
+    hbsName: identity.hbsName,
+    password,
+    allowReset,
+  });
+  await run("UPDATE auth_tokens SET used_at = ? WHERE id = ?", [new Date().toISOString(), row.id]);
+  await run(
+    "UPDATE auth_tokens SET used_at = ? WHERE lower(email) = ? AND used_at IS NULL",
+    [new Date().toISOString(), identity.email],
+  );
+  await setSession(res, userId);
+  return one("SELECT id, name, email, role, title, hbs_name FROM users WHERE id = ?", [userId]);
+}
+
+export function isPublicAuthPath(routePath) {
+  if (
+    routePath === "/api/health"
+    || routePath === "/api/auth/session"
+    || routePath === "/api/auth/setup"
+    || routePath === "/api/auth/setup-status"
+    || routePath === "/api/auth/request-link"
+    || routePath === "/api/auth/setup-link"
+    || routePath === "/api/intake/signed-contract"
+  ) {
+    return true;
+  }
+  if (/^\/api\/auth\/setup-link\/[a-z0-9._~-]+$/.test(routePath)) return true;
+  return /^\/api\/(task|checklist)\/[^/]+\/(login|setup)$/.test(routePath);
 }
