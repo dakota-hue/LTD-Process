@@ -208,8 +208,26 @@ export async function buildApp() {
     await requireIntakeKey(req);
     const pdf = contractPdf(req.body);
     const result = await importSignedContract(req.body || {}, pdf);
-    if (result.created) broadcast();
-    res.status(result.created ? 201 : 200).json({ deal: result.deal, rep_link: result.rep_link });
+    let repEmailSent = false;
+    let repEmailError = "";
+    if (result.created) {
+      broadcast();
+      try {
+        const { sendRepReadyEmail } = await import("./handoff-email.js");
+        const email = await sendRepReadyEmail(result.deal.id);
+        repEmailSent = !!email.sent;
+        if (!email.sent) repEmailError = email.reason || "The rep email could not be sent.";
+      } catch (error) {
+        console.error("Rep ready email failed", error);
+        repEmailError = String(error?.message || "The rep email could not be sent.");
+      }
+    }
+    res.status(result.created ? 201 : 200).json({
+      deal: result.deal,
+      rep_link: result.rep_link,
+      rep_email_sent: repEmailSent,
+      ...(repEmailError ? { rep_email_error: repEmailError } : {}),
+    });
   }));
   app.post("/api/deals/:id/rep", asyncRoute(async (req, res) => {
     requireManager(req.actor);
