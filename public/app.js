@@ -313,37 +313,26 @@ async function loadBoard() {
 }
 
 async function renderLock() {
-  let needsSetup = false;
-  try {
-    const status = await fetch("/api/auth/setup-status", { credentials: "same-origin" }).then((res) => res.json());
-    needsSetup = !!status.needsSetup;
-  } catch {
-    needsSetup = false;
-  }
   shell(`
     <form class="form-card" id="account-form">
-      <h1>${needsSetup ? "Create manager account" : "Sign in"}</h1>
-      <p class="sub">${needsSetup ? "Create the first manager account. After that, only a manager can add more people." : "Sign in with your email and password."}</p>
-      ${needsSetup ? `<label>Name<input name="name" autocomplete="name" required /></label>` : ""}
+      <h1>Sign in</h1>
+      <p class="sub">Sign in with your email and password.</p>
       <label>Email<input name="email" type="email" autocomplete="username" required /></label>
-      <label>Password<input name="password" type="password" autocomplete="${needsSetup ? "new-password" : "current-password"}" required /></label>
-      ${needsSetup ? `<label>Setup code<input name="setupCode" type="password" autocomplete="one-time-code" required /></label>` : ""}
-      <button class="primary" type="submit">${needsSetup ? "Create account" : "Sign in"}</button>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required /></label>
+      <button class="primary" type="submit">Sign in</button>
       <p class="sub" id="account-error"></p>
     </form>
   `, false, false);
   document.getElementById("account-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const res = await fetch(needsSetup ? "/api/auth/setup" : "/api/auth/session", {
+    const res = await fetch("/api/auth/session", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        name: form.get("name"),
         email: form.get("email"),
         password: form.get("password"),
-        setupCode: form.get("setupCode"),
       }),
     });
     const data = await res.json().catch(() => ({}));
