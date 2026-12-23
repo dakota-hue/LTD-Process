@@ -751,9 +751,9 @@ export async function presentDeal(dealId) {
   };
 }
 
-export async function listDeals() {
+export async function listDeals(actor) {
   const rows = await many("SELECT * FROM deals ORDER BY stuck DESC, overdue_count DESC, missing_count DESC, street", []);
-  return rows.map((deal) => ({
+  return rows.filter((deal) => canAccessDeal(actor, deal)).map((deal) => ({
     id: deal.id,
     street: deal.street,
     city: deal.city,
@@ -1077,12 +1077,13 @@ export async function addContact(dealId, input) {
   return await presentDeal(dealId);
 }
 
-export async function myTasks(userId) {
-  const deals = await listDeals();
+export async function myTasks(actor) {
+  const deals = await many("SELECT id, hbs_name, acq_user_id, acquisitions_rep_email FROM deals");
   const mine = [];
   const team = [];
-  for (const summary of deals) {
-    const full = await presentDeal(summary.id);
+  for (const deal of deals) {
+    if (!canAccessDeal(actor, deal)) continue;
+    const full = await presentDeal(deal.id);
     for (const task of full.tasks) {
       if (!(task.ui === "missing" || task.ui === "ready")) continue;
       const row = {
@@ -1100,7 +1101,7 @@ export async function myTasks(userId) {
         stuck: full.stuck,
       };
       team.push(row);
-      if (task.assigneeId === userId) mine.push(row);
+      if (task.assigneeId === actor.id) mine.push(row);
     }
   }
   return { mine, team };

@@ -450,6 +450,23 @@ const andrewOtherTask = await asUser(andrewCookie, `/api/task/${kaneDealBody.rep
 assert(andrewOtherTask.status === 403, "a rep link for another rep's deal is rejected");
 const andrewOwnTask = await asUser(andrewCookie, `/api/task/${createdBody.repToken}`);
 assert(andrewOwnTask.ok, "a rep can open their own deal through its rep link");
+const andrewTasks = await asUser(andrewCookie, "/api/tasks/mine").then((res) => res.json());
+const andrewTaskRows = [...(andrewTasks.mine || []), ...(andrewTasks.team || [])];
+assert(andrewTaskRows.every((row) => row.dealId !== kaneDealBody.id && row.street !== "77 Kane Ave"), "a rep task list hides another rep's deal");
+assert(andrewTaskRows.some((row) => row.dealId === importedBody.deal.id || row.street === "88 Contract Ave"), "a rep task list still includes their own deal");
+const managerTasks = await fetch(`${base}/api/tasks/mine`).then((res) => res.json());
+const managerTaskRows = [...(managerTasks.mine || []), ...(managerTasks.team || [])];
+assert(managerTaskRows.some((row) => row.street === "77 Kane Ave") && managerTaskRows.some((row) => row.street === "88 Contract Ave"), "a manager task list still includes every deal");
+const andrewNotes = await asUser(andrewCookie, "/api/notifications").then((res) => res.json());
+assert(!(andrewNotes.notifications || []).some((row) => row.street === "77 Kane Ave"), "a rep notice list hides another rep's address");
+const andrewKaneLinks = await asUser(andrewCookie, `/api/deals/${kaneDealBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/stolen-arv" }),
+});
+assert(andrewKaneLinks.status === 403, "a rep cannot update another rep's checklist");
+const andrewKaneZip = await asUser(andrewCookie, `/api/deals/${kaneDealBody.id}/zip`);
+assert(andrewKaneZip.status === 403 || andrewKaneZip.status === 404, "a rep cannot download another rep's deal folder");
 const andrewExport = await asUser(andrewCookie, "/api/export/inbox.csv");
 assert(andrewExport.status === 403, "a rep cannot export the full inbox");
 const andrewCreate = await asUser(andrewCookie, "/api/deals", {
