@@ -132,7 +132,7 @@ function prettyDate(value) {
 }
 
 function dealCard(deal, share = false) {
-  const reps = (state.reps.length ? state.reps : ["Andrew", "Dominick", "Jonny"]).filter((rep) => !["Dakota", "AE", "DA", "AE & DA"].includes(rep));
+  const reps = (state.reps.length ? state.reps : ["Andrew", "Dominick", "Jonny", "Dakota"]).filter((rep) => !["AE", "DA", "AE & DA"].includes(rep));
   const progress = deal.sent ? "Sent to TC" : deal.ready ? "3/3 Ready for TC" : `${deal.complete}/3`;
   const secondary = [
     detail("Buyer", deal.buyer),
@@ -192,7 +192,7 @@ function renderBoard() {
   }
   const deals = activeDeals();
   const sent = sentDeals();
-  const hidden = new Set(["Dakota", "AE", "DA", "AE & DA", "Devin", "Nadine", "Ryan"]);
+  const hidden = new Set(["AE", "DA", "AE & DA", "Devin", "Nadine", "Ryan"]);
   const reps = ["all", ...new Set(state.deals.map((deal) => deal.rep).filter((rep) => rep && !hidden.has(rep)))];
   shell(`
     <div class="page-head">
@@ -349,7 +349,7 @@ async function render() {
   try {
     state.route = currentRoute();
     if (state.route.name === "share") {
-      const { data } = await api(`/api/task/${encodeURIComponent(state.route.token)}`);
+      const { data } = await api(`/api/checklist/${encodeURIComponent(state.route.token)}`);
       state.deals = [data];
       state.highlight = data.id;
       state.showSent = !!data.sent;
@@ -381,7 +381,7 @@ async function saveStep(dealId, stepId, key, values, file, share) {
   body.set("payload", JSON.stringify(values));
   body.set("step", key);
   if (file) body.append("files", file);
-  const url = share ? `/api/task/${state.route.token}/submit` : `/api/deals/${dealId}/tasks/${stepId}/submit`;
+  const url = share ? `/api/checklist/${state.route.token}/submit` : `/api/deals/${dealId}/tasks/${stepId}/submit`;
   const { data, status } = await api(url, { method: "POST", body });
   if (status === 422) toast(data.missing?.[0]?.message || data.error || "Still needs an answer");
   else if (data.deal) toast("Saved");
@@ -458,7 +458,7 @@ async function saveLinkField(input) {
   input.dataset.saving = "1";
   try {
     const share = input.dataset.share === "1";
-    const url = share ? `/api/task/${state.route.token}/links` : `/api/deals/${input.dataset.deal}/links`;
+    const url = share ? `/api/checklist/${state.route.token}/links` : `/api/deals/${input.dataset.deal}/links`;
     const body = field === "arv" ? { arvSheetUrl: value } : { photosUrl: value };
     const { data } = await api(url, {
       method: "POST",
@@ -491,7 +491,7 @@ async function changeRep(select) {
 async function markSent(event) {
   const id = event.currentTarget.dataset.send;
   const share = event.currentTarget.dataset.share === "1";
-  const sentUrl = share ? `/api/task/${state.route.token}/sent` : `/api/deals/${id}/sent`;
+  const sentUrl = share ? `/api/checklist/${state.route.token}/sent` : `/api/deals/${id}/sent`;
   const { data } = await api(sentUrl, { method: "POST" });
   state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
   state.highlight = null;
