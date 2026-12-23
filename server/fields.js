@@ -23,12 +23,11 @@ export const LEAD_SOURCES = [
 ];
 
 export const HBS = [
-  "Andrew", "LTD", "Kane", "Jonny", "Mike", "Dominick",
+  "Andrew", "LTD", "Kane", "Jonny", "Mike", "Dominick", "Dakota", "Rocelie", "Daphne",
 ];
 
-// Labels taken off the acquisitions dropdown. Dakota Bailey stays a manager
-// so he can still open the desk; he is just not an assignable rep.
-export const UNLISTED_REPS = ["AE & DA", "AE", "DA", "Dakota"];
+// Labels taken off the acquisitions dropdown.
+export const UNLISTED_REPS = ["AE & DA", "AE", "DA"];
 
 export const RETIRED_REPS = [
   { name: "Nadine", email: "nadine@selltoltd.com" },
@@ -92,6 +91,9 @@ export const HBS_EMAIL = {
   Jonny: "jonny@selltoltd.com",
   Mike: "mike@selltoltd.com",
   Dominick: "dominick@selltoltd.com",
+  Dakota: "dakota@selltoltd.com",
+  Rocelie: "rocelie@selltoltd.com",
+  Daphne: "daphne@selltoltd.com",
 };
 
 export const TC_EMAIL = {

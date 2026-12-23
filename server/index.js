@@ -33,6 +33,7 @@ import {
   createDeal,
   dealByRepToken,
   importSignedContract,
+  listReps,
   setAcqRep,
   saveDealLinks,
   ensureTemplate,
@@ -199,7 +200,7 @@ export async function buildApp() {
     });
   }));
 
-  app.get("/api/deals", asyncRoute(async (req, res) => res.json({ deals: await acqBoard(req.actor), reps: HBS })));
+  app.get("/api/deals", asyncRoute(async (req, res) => res.json({ deals: await acqBoard(req.actor), reps: await listReps() })));
   app.get("/api/deals/:id", asyncRoute(async (req, res) => {
     await requireDealAccess(req.actor, Number(req.params.id));
     res.json(await acqView(Number(req.params.id)));
@@ -250,65 +251,67 @@ export async function buildApp() {
     broadcast();
     res.json(deal);
   }));
-  app.get("/api/task/:token", asyncRoute(async (req, res) => {
-    await requireFileBudget(req);
-    const deal = await dealByRepToken(req.params.token);
-    await requireDealAccess(req.actor, deal.id);
-    res.json(await acqView(deal.id, req.params.token));
-  }));
-  app.post("/api/task/:token/links", asyncRoute(async (req, res) => {
-    await requireRepBudget(req);
-    const deal = await dealByRepToken(req.params.token);
-    await requireDealAccess(req.actor, deal.id);
-    await saveDealLinks(deal.id, req.body || {}, null);
-    broadcast();
-    res.json(await acqView(deal.id, req.params.token));
-  }));
-  app.post("/api/task/:token/sent", asyncRoute(async (req, res) => {
-    await requireRepBudget(req);
-    const deal = await dealByRepToken(req.params.token);
-    await requireDealAccess(req.actor, deal.id);
-    if (req.body?.undo) {
-      await undoSentToTc(deal.id);
+  for (const prefix of ["/api/task", "/api/checklist"]) {
+    app.get(`${prefix}/:token`, asyncRoute(async (req, res) => {
+      await requireFileBudget(req);
+      const deal = await dealByRepToken(req.params.token);
+      await requireDealAccess(req.actor, deal.id);
+      res.json(await acqView(deal.id, req.params.token));
+    }));
+    app.post(`${prefix}/:token/links`, asyncRoute(async (req, res) => {
+      await requireRepBudget(req);
+      const deal = await dealByRepToken(req.params.token);
+      await requireDealAccess(req.actor, deal.id);
+      await saveDealLinks(deal.id, req.body || {}, null);
       broadcast();
       res.json(await acqView(deal.id, req.params.token));
-      return;
-    }
-    const sent = await markSentToTc(deal.id);
-    broadcast();
-    const view = await acqView(deal.id, req.params.token);
-    view.emailStatus = sent.emailStatus;
-    res.json(view);
-  }));
-  app.get("/api/task/:token/files/:fileId", asyncRoute(async (req, res) => {
-    await requireFileBudget(req);
-    const deal = await dealByRepToken(req.params.token);
-    await requireDealAccess(req.actor, deal.id);
-    if (!isFileToken(req.params.fileId)) {
-      res.status(404).json({ error: "File not found." });
-      return;
-    }
-    const file = await one(
-      "SELECT display_name, content, doc_type, deal_id FROM files WHERE public_id = ?",
-      [String(req.params.fileId)],
-    );
-    if (!file?.content || Number(file.deal_id) !== Number(deal.id) || file.doc_type !== "Signed Contract") {
-      res.status(404).json({ error: "File not found." });
-      return;
-    }
-    sendStoredFile(res, file);
-  }));
-  app.post("/api/task/:token/submit", acceptFile, asyncRoute(async (req, res) => {
-    await requireRepBudget(req);
-    const deal = await dealByRepToken(req.params.token);
-    await requireDealAccess(req.actor, deal.id);
-    const view = await acqView(deal.id, req.params.token);
-    const step = view.steps.find((item) => item.key === (req.body.step || req.body.key) || item.id === Number(req.body.taskId));
-    if (!step) throw httpError(404, "Step not found.");
-    const result = await submitTask(deal.id, step.id, null, parsePayload(req.body), req.files || []);
-    broadcast();
-    res.status(result.ok ? 200 : 422).json({ ...result, deal: await acqView(deal.id, req.params.token) });
-  }));
+    }));
+    app.post(`${prefix}/:token/sent`, asyncRoute(async (req, res) => {
+      await requireRepBudget(req);
+      const deal = await dealByRepToken(req.params.token);
+      await requireDealAccess(req.actor, deal.id);
+      if (req.body?.undo) {
+        await undoSentToTc(deal.id);
+        broadcast();
+        res.json(await acqView(deal.id, req.params.token));
+        return;
+      }
+      const sent = await markSentToTc(deal.id);
+      broadcast();
+      const view = await acqView(deal.id, req.params.token);
+      view.emailStatus = sent.emailStatus;
+      res.json(view);
+    }));
+    app.get(`${prefix}/:token/files/:fileId`, asyncRoute(async (req, res) => {
+      await requireFileBudget(req);
+      const deal = await dealByRepToken(req.params.token);
+      await requireDealAccess(req.actor, deal.id);
+      if (!isFileToken(req.params.fileId)) {
+        res.status(404).json({ error: "File not found." });
+        return;
+      }
+      const file = await one(
+        "SELECT display_name, content, doc_type, deal_id FROM files WHERE public_id = ?",
+        [String(req.params.fileId)],
+      );
+      if (!file?.content || Number(file.deal_id) !== Number(deal.id) || file.doc_type !== "Signed Contract") {
+        res.status(404).json({ error: "File not found." });
+        return;
+      }
+      sendStoredFile(res, file);
+    }));
+    app.post(`${prefix}/:token/submit`, acceptFile, asyncRoute(async (req, res) => {
+      await requireRepBudget(req);
+      const deal = await dealByRepToken(req.params.token);
+      await requireDealAccess(req.actor, deal.id);
+      const view = await acqView(deal.id, req.params.token);
+      const step = view.steps.find((item) => item.key === (req.body.step || req.body.key) || item.id === Number(req.body.taskId));
+      if (!step) throw httpError(404, "Step not found.");
+      const result = await submitTask(deal.id, step.id, null, parsePayload(req.body), req.files || []);
+      broadcast();
+      res.status(result.ok ? 200 : 422).json({ ...result, deal: await acqView(deal.id, req.params.token) });
+    }));
+  }
 
   app.post("/api/deals", acceptFile, asyncRoute(async (req, res) => {
     requireManager(req.actor);
