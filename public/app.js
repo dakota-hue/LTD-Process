@@ -17,7 +17,7 @@ async function api(url, options = {}) {
   const res = await fetch(url, { credentials: "same-origin", ...options });
   const text = await res.text();
   if (text.includes("/__cursor/sign-in")) {
-    location.assign("/__cursor/sign-in?return_to=%2F");
+    location.assign(`/__cursor/sign-in?return_to=${encodeURIComponent(`${location.pathname}${location.search}` || "/")}`);
     return new Promise(() => {});
   }
   const trimmed = text.trim();
