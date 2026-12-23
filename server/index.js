@@ -39,7 +39,7 @@ import {
   externalWritesEnabled,
   httpError,
   inboxCsv,
-  listDeals,
+  canAccessDeal,
   markSentToTc,
   undoSentToTc,
   myTasks,
@@ -413,7 +413,7 @@ export async function buildApp() {
     sendStoredFile(res, file);
   }));
 
-  app.get("/api/tasks/mine", asyncRoute(async (req, res) => res.json(await myTasks(req.actor.id))));
+  app.get("/api/tasks/mine", asyncRoute(async (req, res) => res.json(await myTasks(req.actor))));
   app.get("/api/portal/:token", asyncRoute(async (req, res) => {
     const payload = await taskByToken(req.params.token);
     await requireDealAccess(req.actor, payload.deal.id);
@@ -431,14 +431,17 @@ export async function buildApp() {
         ORDER BY notifications.id DESC LIMIT 40
       `, [])
       : await many(`
-        SELECT notifications.*, users.name AS recipient, deals.street
+        SELECT notifications.*, users.name AS recipient, deals.street, deals.hbs_name, deals.acq_user_id, deals.acquisitions_rep_email
         FROM notifications
         LEFT JOIN users ON users.id = notifications.user_id
         LEFT JOIN deals ON deals.id = notifications.deal_id
         WHERE notifications.user_id = ? ORDER BY notifications.id DESC LIMIT 40
       `, [me.id]);
+    const visible = me.role === "manager"
+      ? rows
+      : rows.filter((row) => !row.deal_id || canAccessDeal(me, row));
     res.json({
-      notifications: rows.map((row) => ({
+      notifications: visible.map((row) => ({
         id: row.id,
         title: row.title,
         body: row.body,
