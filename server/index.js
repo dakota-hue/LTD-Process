@@ -13,9 +13,7 @@ import {
   addTeamAccount,
   clearAccountSession,
   contractPdf,
-  finishSetup,
   isFileToken,
-  passwordAccountCount,
   requireFileBudget,
   requireIntakeKey,
   requireRepBudget,
@@ -158,14 +156,13 @@ export async function buildApp() {
     res.json({ ok: true });
   });
 
-  app.get("/api/auth/setup-status", asyncRoute(async (_req, res) => {
-    res.json({ needsSetup: (await passwordAccountCount()) === 0 });
-  }));
+  app.get("/api/auth/setup-status", (_req, res) => {
+    res.json({ needsSetup: false });
+  });
 
-  app.post("/api/auth/setup", asyncRoute(async (req, res) => {
-    await finishSetup(req, res);
-    res.status(201).json({ ok: true });
-  }));
+  app.post("/api/auth/setup", (_req, res) => {
+    res.status(404).json({ error: "Not found." });
+  });
 
   app.post("/api/auth/session", asyncRoute(async (req, res) => {
     const account = await startAccountSession(req, res);
