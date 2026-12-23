@@ -160,7 +160,7 @@ function dealCard(deal, share = false) {
         ${detail("Signed", prettyDate(deal.date))}
       </dl>
       ${secondary.trim() ? `<details class="more"><summary>All contract details</summary><dl class="details">${secondary}</dl></details>` : ""}
-      ${share ? "" : `<label class="rep-pick">Acquisitions rep
+      ${share || state.me?.role !== "manager" ? "" : `<label class="rep-pick">Acquisitions rep
         <select data-set-rep="${deal.id}">
           ${reps.map((rep) => `<option ${rep === deal.rep ? "selected" : ""}>${esc(rep)}</option>`).join("")}
         </select>
