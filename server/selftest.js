@@ -381,6 +381,86 @@ const exportCsv = await nativeFetch(`${base}/api/export/inbox.csv`);
 const zip = await nativeFetch(`${base}/api/deals/${createdBody.id}/zip`);
 assert(exportCsv.status === 401 && zip.status === 401, "a signed-out request cannot export or open another deal");
 
+const andrewAccount = await fetch(`${base}/api/accounts`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name: "Andrew", email: "andrew@selltoltd.com", password: "andrew-password", role: "team" }),
+});
+const kaneAccount = await fetch(`${base}/api/accounts`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name: "Kane", email: "kane@selltoltd.com", password: "kane-password-1", role: "team" }),
+});
+assert(andrewAccount.status === 201 && kaneAccount.status === 201, "a manager can add rep accounts");
+const kaneDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "77 Kane Ave", hbsName: "Kane", purchasePrice: "48000", dateUc: "2026-12-17" }),
+});
+const kaneDealBody = await kaneDeal.json();
+assert(kaneDeal.status === 201 && kaneDealBody.rep === "Kane", "a manager can create a deal for another rep");
+
+async function loginCookie(email, password) {
+  const res = await nativeFetch(`${base}/api/auth/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  const cookies = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
+  return cookies.map((item) => item.split(";")[0]).join("; ");
+}
+async function asUser(cookieHeader, path, options = {}) {
+  const headers = new Headers(options.headers || {});
+  headers.set("cookie", cookieHeader);
+  return nativeFetch(`${base}${path}`, { ...options, headers });
+}
+
+const andrewCookie = await loginCookie("andrew@selltoltd.com", "andrew-password");
+const kaneCookie = await loginCookie("kane@selltoltd.com", "kane-password-1");
+const andrewBoard = await asUser(andrewCookie, "/api/deals").then((res) => res.json());
+assert(andrewBoard.deals.every((deal) => deal.rep === "Andrew") && andrewBoard.deals.some((deal) => deal.id === createdBody.id), "a rep sees only deals assigned to them");
+assert(!andrewBoard.deals.some((deal) => deal.id === kaneDealBody.id), "a rep list hides another rep's deal");
+const kaneBoard = await asUser(kaneCookie, "/api/deals").then((res) => res.json());
+assert(kaneBoard.deals.length === 1 && kaneBoard.deals[0].id === kaneDealBody.id, "another rep sees only their own deal");
+const andrewOwn = await asUser(andrewCookie, `/api/deals/${createdBody.id}`);
+assert(andrewOwn.ok, "a rep can open their own deal");
+const andrewOther = await asUser(andrewCookie, `/api/deals/${kaneDealBody.id}`);
+assert(andrewOther.status === 403, "a rep cannot open another rep's deal");
+const kaneContract = buildPdf(["Signed contract", "77 Kane Ave"]);
+const kaneIntake = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: intakeHeaders,
+  body: JSON.stringify({
+    property_address: "77 Kane Ave",
+    acquisitions_rep: "Kane",
+    docusign_envelope_id: "ENV-KANE-1",
+    signed_contract_pdf_base64: Buffer.from(kaneContract).toString("base64"),
+    signed_contract_filename: "kane-contract.pdf",
+  }),
+});
+const kaneIntakeBody = await kaneIntake.json();
+const kaneFileId = String(kaneIntakeBody.deal?.signedContract?.url || "").split("/").pop();
+const andrewOtherFile = await asUser(andrewCookie, `/api/files/${kaneFileId}`);
+assert(kaneIntake.ok && andrewOtherFile.status === 403, "a rep cannot download another deal's contract");
+const andrewOwnFile = await asUser(andrewCookie, importedBody.deal.signedContract.url);
+assert(andrewOwnFile.ok, "a rep can download their own deal's contract");
+const andrewOtherSent = await asUser(andrewCookie, `/api/deals/${kaneDealBody.id}/sent`, { method: "POST" });
+assert(andrewOtherSent.status === 403, "a rep cannot push another rep's deal to TC");
+const andrewOtherTask = await asUser(andrewCookie, `/api/task/${kaneDealBody.repToken}`);
+assert(andrewOtherTask.status === 403, "a rep link for another rep's deal is rejected");
+const andrewOwnTask = await asUser(andrewCookie, `/api/task/${createdBody.repToken}`);
+assert(andrewOwnTask.ok, "a rep can open their own deal through its rep link");
+const andrewExport = await asUser(andrewCookie, "/api/export/inbox.csv");
+assert(andrewExport.status === 403, "a rep cannot export the full inbox");
+const andrewCreate = await asUser(andrewCookie, "/api/deals", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "1 Nope St", hbsName: "Andrew" }),
+});
+assert(andrewCreate.status === 403, "a rep cannot create a deal");
+const managerBoard = await fetch(`${base}/api/deals`).then((res) => res.json());
+assert(managerBoard.deals.some((deal) => deal.id === createdBody.id) && managerBoard.deals.some((deal) => deal.id === kaneDealBody.id), "a manager still sees every deal");
+
 const page = await fetch(`${base}/task/${createdBody.repToken}`);
 assert(page.ok && (await page.text()).includes("LTD Process"), "rep link page is the app shell");
 const appSource = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
