@@ -156,7 +156,7 @@ const photosEarly = await fetch(`${base}/api/deals/${createdBody.id}/tasks/${pho
   body: JSON.stringify({}),
 });
 const photosEarlyBody = await photosEarly.json();
-assert(photosEarly.status === 422 && /Pick a scheduled photo date or paste a photos link/.test(photosEarlyBody.missing?.[0]?.message || ""), "photos no longer requires Yes/No or Did you ask");
+assert(photosEarly.status === 422 && /Pick a scheduled photo date/.test(photosEarlyBody.missing?.[0]?.message || ""), "photos no longer requires Yes/No or Did you ask");
 const photosLink = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -895,6 +895,13 @@ assert(appSource.includes("deals.map((deal) => dealCard(deal))"), "the acquisiti
 assert(appSource.includes("Schedule open house") && appSource.includes("calendly.event_scheduled") && appSource.includes("https://calendly.com/ltdpropertygroupfortwayne/dispo-open-house-schedule"), "open house opens the Dispo Calendly schedule");
 assert(appSource.includes("Open in new tab") && appSource.includes("Asked seller, not scheduled yet") && appSource.includes("hide_gdpr_banner"), "open house keeps a new-tab link and a tidy asked-seller fallback");
 assert(appSource.includes("Pick scheduled date") && appSource.includes("photo-calendar"), "photos still uses the scheduled-date calendar");
+assert(appSource.includes("data-photo-close") && appSource.includes("× Close") && appSource.includes("function closePhotoCalendar"), "the photos calendar has an obvious Close control");
+assert(appSource.includes('event.key !== "Escape"') && appSource.includes("closePhotoCalendar()") && appSource.includes("closeOpenHouseModal()"), "Escape closes the photos calendar and open house modal");
+assert(appSource.includes('event.target.classList.contains("photo-modal")') && appSource.includes('event.target.classList.contains("house-modal")'), "clicking outside closes the photos calendar and open house modal");
+assert(!/function closePhotoCalendar\([\s\S]*?\n\}/.exec(appSource)?.[0].includes("saveStep"), "closing the photos calendar does not save a slot");
+assert(!/function closeOpenHouseModal\([\s\S]*?\n\}/.exec(appSource)?.[0].includes("saveStep"), "closing the open house modal does not save a time");
+assert(appSource.includes("Seller not available for photos") && appSource.includes("No time works? Seller not available for photos"), "photos offers a seller-unavailable fallback on the card and calendar");
+assert(appSource.includes("Seller not available for open house") && appSource.includes("No time works? Seller not available for open house"), "open house offers a seller-unavailable fallback on the card and modal");
 assert(appSource.includes("function activeDeals()") && appSource.includes("!deal.sent"), "the active acquisitions list hides deals already sent to TC");
 assert(appSource.includes("location.assign(\"/\")") || appSource.includes('location.assign("/#/")'), "pushing from a task link returns the rep to the main screen");
 assert(appSource.includes("await render()") && appSource.includes("location.pathname"), "sign-in returns to the checklist path the rep opened");
@@ -1047,6 +1054,84 @@ const cancelPhotoBody = await cancelPhoto.json();
 assert(cancelCalls.some((call) => call.eventId === "evt-photo-2"), "Clear cancels the calendar event");
 assert(!cancelPhotoBody.deal.photoCalendarEventId && !cancelPhotoBody.deal.photoSlotStartIso, "Clear clears the stored event id and slot");
 assert(!cancelPhotoBody.deal.steps.find((step) => step.key === "acq.photos").done, "Clear reopens Photos when no photos link is saved");
+
+const unavailableDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "19 Unavailable Ave", hbsName: "Andrew", purchasePrice: "40000", dateUc: "2026-12-17" }),
+});
+const unavailableBody = await unavailableDeal.json();
+const unavailablePhotoStep = unavailableBody.steps.find((step) => step.key === "acq.photos");
+const unavailableHouseStep = unavailableBody.steps.find((step) => step.key === "acq.openhouse");
+nextBook = { ok: true, eventId: "evt-photo-unavail", invited: ["nathan@example.com"] };
+const unavailableBook = await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailablePhotoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ photoSlotStartIso: firstSlot.startIso, datetime: firstSlot.startIso }),
+});
+const unavailableBookBody = await unavailableBook.json();
+assert(unavailableBook.ok && unavailableBookBody.deal.photoCalendarEventId === "evt-photo-unavail", "a photo slot can be booked before marking the seller unavailable");
+const cancelBeforeUnavailable = cancelCalls.length;
+const photosUnavailable = await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailablePhotoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "yes" }),
+});
+const photosUnavailableBody = await photosUnavailable.json();
+const photosUnavailableStep = photosUnavailableBody.deal.steps.find((step) => step.key === "acq.photos");
+assert(photosUnavailable.ok && photosUnavailableStep.done && photosUnavailableStep.values.sellerUnavailable === "yes", "seller not available for photos completes the Photos step");
+assert(!photosUnavailableBody.deal.photoCalendarEventId && !photosUnavailableBody.deal.photoSlotStartIso, "seller not available for photos clears the booked slot");
+assert(cancelCalls.length === cancelBeforeUnavailable + 1 && cancelCalls.at(-1).eventId === "evt-photo-unavail", "seller not available for photos cancels an existing Nathan booking");
+const photosUnavailableMail = formatHandoffEmail(photosUnavailableBody.deal);
+assert(photosUnavailableMail.text.includes("Photos: Seller not available for photos"), "the TC handoff email includes seller not available for photos");
+nextBook = { ok: true, eventId: "evt-photo-rebook", invited: ["nathan@example.com"] };
+const photosRebook = await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailablePhotoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ photoSlotStartIso: firstSlot.startIso, datetime: firstSlot.startIso }),
+});
+const photosRebookBody = await photosRebook.json();
+const photosRebookStep = photosRebookBody.deal.steps.find((step) => step.key === "acq.photos");
+assert(photosRebook.ok && photosRebookStep.done && photosRebookBody.deal.photoSlotStartIso === firstSlot.startIso, "booking a photo time later still completes Photos");
+assert(!photosRebookStep.values.sellerUnavailable, "booking a photo time later clears the seller-unavailable status");
+
+const houseUnavailable = await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailableHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "yes" }),
+});
+const houseUnavailableBody = await houseUnavailable.json();
+const houseUnavailableStep = houseUnavailableBody.deal.steps.find((step) => step.key === "acq.openhouse");
+assert(houseUnavailable.ok && houseUnavailableStep.done && houseUnavailableStep.values.sellerUnavailable === "yes", "seller not available for open house completes the Open House step");
+const houseUnavailableMail = formatHandoffEmail(houseUnavailableBody.deal);
+assert(houseUnavailableMail.text.includes("Open house: Seller not available for open house"), "the TC handoff email includes seller not available for open house");
+const houseRebook = await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailableHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "yes", datetime: "2026-12-30T16:00" }),
+});
+const houseRebookBody = await houseRebook.json();
+const houseRebookStep = houseRebookBody.deal.steps.find((step) => step.key === "acq.openhouse");
+assert(houseRebook.ok && houseRebookStep.done && houseRebookStep.values.datetime === "2026-12-30T16:00", "booking an open house later still completes Open House");
+assert(!houseRebookStep.values.sellerUnavailable, "booking an open house later clears the seller-unavailable status");
+
+await fetch(`${base}/api/deals/${unavailableBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/unavailable-arv" }),
+});
+await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailablePhotoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "yes" }),
+});
+await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailableHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "yes" }),
+});
+const unavailableReady = await fetch(`${base}/api/deals/${unavailableBody.id}`).then((res) => res.json());
+assert(unavailableReady.ready, "seller-unavailable photos and open house satisfy Push to TC");
 
 const legacyDeal = await fetch(`${base}/api/deals`, {
   method: "POST",
