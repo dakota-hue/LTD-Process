@@ -91,8 +91,8 @@ const me = await fetch(`${base}/api/me`).then((res) => res.json());
 assert(me.role === "manager" && me.email === "manager@example.com", "login opens the manager account");
 const empty = await fetch(`${base}/api/deals`).then((res) => res.json());
 assert(Array.isArray(empty.deals) && empty.deals.length === 0, "startup does not seed a real contract");
-assert(empty.reps.includes("Andrew") && empty.reps.includes("Jonny") && empty.reps.includes("Dominick"), "rep list");
-assert(!["Devin", "Nadine", "Ryan", "Dakota", "AE", "DA", "AE & DA"].some((name) => empty.reps.includes(name)), "retired reps are not listed");
+assert(["Andrew", "LTD", "Kane", "Jonny", "Mike", "Dominick", "Dakota", "Rocelie", "Daphne"].every((name) => empty.reps.includes(name)), "rep list includes the AutoDoc team");
+assert(!["Devin", "Nadine", "Ryan", "AE", "DA", "AE & DA"].some((name) => empty.reps.includes(name)), "retired reps are not listed");
 
 const added = await fetch(`${base}/api/accounts`, {
   method: "POST",
@@ -321,6 +321,36 @@ const imported = await fetch(`${base}/api/intake/signed-contract`, {
 });
 const importedBody = await imported.json();
 assert(imported.status === 201 && importedBody.deal.signedContract?.url, "intake stores a signed contract");
+const dakotaIntake = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: intakeHeaders,
+  body: JSON.stringify({
+    property_address: "9 Dakota Test St",
+    acquisitions_rep: "Dakota",
+    acquisitions_rep_email: "dakota@selltoltd.com",
+    docusign_envelope_id: "ENV-DAKOTA-1",
+  }),
+});
+const dakotaBody = await dakotaIntake.json();
+assert(dakotaIntake.status === 201 && dakotaBody.deal.rep === "Dakota" && dakotaBody.deal.repEmail === "dakota@selltoltd.com", "an AutoDoc contract keeps Dakota as the acquisitions rep");
+const newRepIntake = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: intakeHeaders,
+  body: JSON.stringify({
+    property_address: "11 New Rep St",
+    acquisitions_rep: "Pat Lee",
+    acquisitions_rep_email: "pat@selltoltd.com",
+    docusign_envelope_id: "ENV-NEW-REP-1",
+  }),
+});
+const newRepBody = await newRepIntake.json();
+const repsAfter = await fetch(`${base}/api/deals`).then((res) => res.json());
+assert(newRepIntake.status === 201 && newRepBody.deal.rep === "Pat Lee" && newRepBody.deal.repEmail === "pat@selltoltd.com", "a new AutoDoc rep is kept exactly as sent");
+assert(repsAfter.reps.includes("Pat Lee"), "a new AutoDoc rep appears in the rep list");
+const checklistUnauth = await nativeFetch(`${base}/api/checklist/${dakotaBody.deal.repToken}`);
+assert(checklistUnauth.status === 401 && String(checklistUnauth.headers.get("content-type") || "").includes("json"), "the checklist API returns JSON when signed out");
+const checklistPage = await nativeFetch(`${base}/task/${dakotaBody.deal.repToken}`);
+assert(checklistPage.ok && (await checklistPage.text()).includes("LTD Process"), "the checklist page is the app shell");
 assert(importedBody.rep_email_sent === false && /Resend API key/.test(importedBody.rep_email_error || ""), "a new intake reports when the rep email is not configured");
 
 const { formatRepReadyEmail, repReadyRecipient } = await import("./handoff-email.js");
@@ -462,7 +492,7 @@ assert(openTaskSent.status === 401, "a signed-out request cannot push a deal to 
 const scoped = await fetch(`${base}/api/task/${importedBody.deal.repToken}`);
 const scopedBody = await scoped.json();
 assert(scoped.ok && scopedBody.id === importedBody.deal.id, "a signed-in account can open a deal through its rep link");
-assert(String(scopedBody.signedContract?.url || "").startsWith(`/api/task/${importedBody.deal.repToken}/files/`), "the rep contract link stays on that deal");
+assert(String(scopedBody.signedContract?.url || "").startsWith(`/api/checklist/${importedBody.deal.repToken}/files/`), "the rep contract link stays on that deal");
 const crossed = await fetch(`${base}/api/task/${createdBody.repToken}/files/${fileId}`);
 assert(crossed.status === 404, "a rep link cannot download another deal's contract");
 const ownFile = await fetch(`${base}${scopedBody.signedContract.url}`);

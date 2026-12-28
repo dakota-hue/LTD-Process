@@ -71,8 +71,51 @@ export async function userByEmail(email) {
   return await one("SELECT * FROM users WHERE lower(email) = ?", [String(email).toLowerCase()]) || null;
 }
 
+export async function rememberRep(name, email) {
+  const cleanName = String(name || "").trim();
+  if (!cleanName) return;
+  const cleanEmail = String(email || HBS_EMAIL[cleanName] || "").trim();
+  await run(
+    `INSERT INTO reps (name, email) VALUES (?, ?)
+     ON CONFLICT (name) DO UPDATE SET email = CASE WHEN excluded.email <> '' THEN excluded.email ELSE reps.email END
+     RETURNING name`,
+    [cleanName, cleanEmail],
+  );
+}
+
+export async function listReps() {
+  const names = [];
+  const seen = new Set();
+  const add = (name) => {
+    const clean = String(name || "").trim();
+    if (!clean || seen.has(clean.toLowerCase())) return;
+    seen.add(clean.toLowerCase());
+    names.push(clean);
+  };
+  for (const name of HBS) add(name);
+  const saved = await many("SELECT name FROM reps ORDER BY name");
+  for (const row of saved) add(row.name);
+  const dealReps = await many("SELECT DISTINCT hbs_name FROM deals WHERE hbs_name IS NOT NULL AND hbs_name <> ''");
+  for (const row of dealReps) add(row.hbs_name);
+  return names;
+}
+
+export async function emailForRep(name, givenEmail) {
+  const direct = String(givenEmail || "").trim();
+  if (direct.includes("@")) return direct;
+  const cleanName = String(name || "").trim();
+  if (HBS_EMAIL[cleanName]) return HBS_EMAIL[cleanName];
+  const saved = await one("SELECT email FROM reps WHERE lower(name) = lower(?)", [cleanName]);
+  if (saved?.email) return saved.email;
+  const deal = await one(
+    "SELECT acquisitions_rep_email FROM deals WHERE lower(hbs_name) = lower(?) AND acquisitions_rep_email IS NOT NULL AND acquisitions_rep_email <> '' ORDER BY id DESC LIMIT 1",
+    [cleanName],
+  );
+  return deal?.acquisitions_rep_email || "";
+}
+
 export async function assigneesFor(dealLike) {
-  const acq = await userByEmail(HBS_EMAIL[dealLike.hbs_name || dealLike.hbsName]);
+  const acq = await userByEmail(await emailForRep(dealLike.hbs_name || dealLike.hbsName));
   const tc = await userByEmail(TC_EMAIL[dealLike.tc_name || dealLike.tcName]);
   const dispo = await userByEmail(DISPO_EMAIL[dealLike.dispo_code || dealLike.dispoCode]);
   return {
@@ -794,13 +837,13 @@ function intOrNull(value) {
 function activeRepName(value) {
   const name = String(value || "").trim();
   const retired = RETIRED_REPS.some((rep) => rep.name.toLowerCase() === name.toLowerCase());
-  const unlisted = UNLISTED_REPS.some((rep) => rep.toLowerCase() === name.toLowerCase());
-  if (retired || unlisted) return "Andrew";
+  if (retired) return "Andrew";
   return name;
 }
 
 export async function retireRemovedReps() {
   const names = [...RETIRED_REPS.map((rep) => rep.name), ...UNLISTED_REPS];
+  // Dakota is an active acquisitions rep again; do not reassign those deals.
   const emails = RETIRED_REPS.map((rep) => rep.email);
   const andrew = await userByEmail("andrew@selltoltd.com");
   const deals = await many("SELECT id, hbs_name, acquisitions_rep_email FROM deals");
@@ -1205,7 +1248,7 @@ export async function acqView(dealId, scopeToken = "") {
   const deal = await loadDeal(dealId);
   const repToken = await ensureRepToken(deal);
   const token = String(scopeToken || "");
-  const fileUrl = (id) => (token ? `/api/task/${encodeURIComponent(token)}/files/${id}` : `/api/files/${id}`);
+  const fileUrl = (id) => (token ? `/api/checklist/${encodeURIComponent(token)}/files/${id}` : `/api/files/${id}`);
   const tasks = annotate((await loadTasks(dealId)).filter((task) => ACQ_KEYS.includes(task.template_key)), deal);
   const files = await loadFiles(dealId);
   const steps = ACQ_KEYS.map((key) => {
@@ -1291,14 +1334,13 @@ export async function saveDealLinks(dealId, input, actor) {
 
 export function actorRepName(actor) {
   const stored = String(actor?.hbs_name || "").trim();
-  if (HBS.includes(stored)) return stored;
+  if (stored) return stored;
   const email = String(actor?.email || "").trim().toLowerCase();
   const byEmail = Object.entries(HBS_EMAIL).find(([, value]) => String(value).toLowerCase() === email);
   if (byEmail) return byEmail[0];
   const name = String(actor?.name || "").trim();
-  if (HBS.includes(name)) return name;
-  const first = name.split(/\s+/)[0];
-  return HBS.includes(first) ? first : "";
+  if (name) return name;
+  return "";
 }
 
 export function canAccessDeal(actor, deal) {
@@ -1308,7 +1350,7 @@ export function canAccessDeal(actor, deal) {
   const email = String(actor.email || "").trim().toLowerCase();
   if (email && String(deal.acquisitions_rep_email || "").trim().toLowerCase() === email) return true;
   const rep = actorRepName(actor);
-  return !!rep && String(deal.hbs_name || "") === rep;
+  return !!rep && String(deal.hbs_name || "").toLowerCase() === rep.toLowerCase();
 }
 
 export async function requireDealAccess(actor, dealId) {
@@ -1361,11 +1403,13 @@ function isoDate(value) {
 export async function setAcqRep(dealId, hbsName) {
   const name = String(hbsName || "").trim();
   if (!name) throw httpError(400, "Choose the acquisitions rep.");
-  if (!HBS.includes(name)) throw httpError(400, "Choose an active acquisitions rep.");
+  const known = await listReps();
+  if (!known.some((rep) => rep.toLowerCase() === name.toLowerCase())) throw httpError(400, "Choose an active acquisitions rep.");
   const assigned = await assigneesFor({ hbsName: name });
+  await rememberRep(name, await emailForRep(name));
   await run(
     "UPDATE deals SET hbs_name = ?, acq_user_id = ?, acquisitions_rep_email = ?, rep_source = 'Manual', updated_at = ? WHERE id = ?",
-    [name, assigned.acqUserId, HBS_EMAIL[name] || "", nowIso(), dealId],
+    [name, assigned.acqUserId, await emailForRep(name), nowIso(), dealId],
   );
   await run("UPDATE tasks SET assignee_id = ? WHERE deal_id = ? AND template_key LIKE 'acq.%' AND status = 'open'", [assigned.acqUserId, dealId]);
   return acqView(dealId);
@@ -1387,6 +1431,8 @@ export async function importSignedContract(input, pdf) {
   const source = ["AutoDoc", "REsimpli", "Manual"].includes(input.rep_source || input.repSource)
     ? (input.rep_source || input.repSource)
     : "AutoDoc";
+  const repEmail = await emailForRep(rep, input.acquisitions_rep_email || input.acquisitionsRepEmail);
+  await rememberRep(rep, repEmail);
   const created = await createDeal({
     street: address,
     hbsName: rep,
@@ -1401,7 +1447,7 @@ export async function importSignedContract(input, pdf) {
     WHERE id = ?
   `, [
     input.contract_type || input.contractType || "",
-    input.acquisitions_rep_email || input.acquisitionsRepEmail || HBS_EMAIL[rep] || "",
+    repEmail,
     source,
     input.seller_name || input.sellerName || "",
     input.seller_email || input.sellerEmail || "",
