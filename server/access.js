@@ -82,9 +82,13 @@ export async function addTeamAccount(actor, { name, email, password, role }) {
   const secret = hashPassword(requirePassword(password));
   const accountRole = role === "manager" ? "manager" : "team";
   const display = String(name || "").trim() || clean;
+  const { HBS, HBS_EMAIL } = await import("./fields.js");
+  const emailRep = Object.entries(HBS_EMAIL).find(([, value]) => String(value).toLowerCase() === clean)?.[0] || "";
+  const nameRep = HBS.includes(display) ? display : HBS.includes(display.split(/\s+/)[0]) ? display.split(/\s+/)[0] : "";
+  const hbsName = accountRole === "manager" ? "" : (emailRep || nameRep);
   const info = await run(
-    "INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code, password_hash, password_salt) VALUES (?, ?, ?, ?, '', '', '', ?, ?)",
-    [display, clean, accountRole, accountRole === "manager" ? "Manager" : "Team", secret.hash, secret.salt],
+    "INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code, password_hash, password_salt) VALUES (?, ?, ?, ?, ?, '', '', ?, ?)",
+    [display, clean, accountRole, accountRole === "manager" ? "Manager" : "Team", hbsName, secret.hash, secret.salt],
   );
   return { id: Number(info.lastInsertRowid), name: display, email: clean, role: accountRole };
 }
@@ -133,7 +137,7 @@ export async function actorFromCookie(req) {
   const right = Buffer.from(expected);
   if (left.length !== right.length || !timingSafeEqual(left, right)) return null;
   const user = await one(
-    "SELECT id, name, email, role, title FROM users WHERE id = ? AND password_hash IS NOT NULL AND password_hash <> ''",
+    "SELECT id, name, email, role, title, hbs_name FROM users WHERE id = ? AND password_hash IS NOT NULL AND password_hash <> ''",
     [Number(payload.uid)],
   );
   if (!user) return null;

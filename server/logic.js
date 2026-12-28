@@ -1288,10 +1288,48 @@ export async function saveDealLinks(dealId, input, actor) {
   return acqView(dealId);
 }
 
-export async function acqBoard() {
-  const rows = await many("SELECT id FROM deals ORDER BY date_uc DESC, id DESC");
+export function actorRepName(actor) {
+  const stored = String(actor?.hbs_name || "").trim();
+  if (HBS.includes(stored)) return stored;
+  const email = String(actor?.email || "").trim().toLowerCase();
+  const byEmail = Object.entries(HBS_EMAIL).find(([, value]) => String(value).toLowerCase() === email);
+  if (byEmail) return byEmail[0];
+  const name = String(actor?.name || "").trim();
+  if (HBS.includes(name)) return name;
+  const first = name.split(/\s+/)[0];
+  return HBS.includes(first) ? first : "";
+}
+
+export function canAccessDeal(actor, deal) {
+  if (!actor || !deal) return false;
+  if (actor.role === "manager") return true;
+  if (deal.acq_user_id && Number(deal.acq_user_id) === Number(actor.id)) return true;
+  const email = String(actor.email || "").trim().toLowerCase();
+  if (email && String(deal.acquisitions_rep_email || "").trim().toLowerCase() === email) return true;
+  const rep = actorRepName(actor);
+  return !!rep && String(deal.hbs_name || "") === rep;
+}
+
+export async function requireDealAccess(actor, dealId) {
+  const deal = await one(
+    "SELECT id, hbs_name, acq_user_id, acquisitions_rep_email FROM deals WHERE id = ?",
+    [Number(dealId)],
+  );
+  if (!deal) throw httpError(404, "Deal not found.");
+  if (!canAccessDeal(actor, deal)) throw httpError(403, "You can only open deals assigned to you.");
+  return deal;
+}
+
+export function requireManager(actor) {
+  if (actor?.role !== "manager") throw httpError(403, "Only a manager can do that.");
+}
+
+export async function acqBoard(actor) {
+  const rows = await many("SELECT id, hbs_name, acq_user_id, acquisitions_rep_email FROM deals ORDER BY date_uc DESC, id DESC");
   const deals = [];
-  for (const row of rows) deals.push(await acqView(row.id));
+  for (const row of rows) {
+    if (canAccessDeal(actor, row)) deals.push(await acqView(row.id));
+  }
   return deals;
 }
 
