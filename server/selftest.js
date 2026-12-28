@@ -52,31 +52,15 @@ const guessed = await fetch(`${base}/api/files/1`);
 assert(guessed.status === 401, "an unauthenticated file download is rejected");
 
 const status = await fetch(`${base}/api/auth/setup-status`).then((res) => res.json());
-assert(status.needsSetup === true, "a fresh desk asks for the first manager account");
-const setupMissing = await fetch(`${base}/api/auth/setup`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ name: "Desk Manager", email: "manager@example.com", password: "correct-horse" }),
-});
-assert(setupMissing.status === 401, "setup without the setup code is rejected");
-const setupWrong = await fetch(`${base}/api/auth/setup`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ name: "Desk Manager", email: "manager@example.com", password: "correct-horse", setupCode: "wrong-code" }),
-});
-assert(setupWrong.status === 401, "a wrong setup code is rejected");
-const setup = await fetch(`${base}/api/auth/setup`, {
+assert(status.needsSetup === false, "the public desk does not advertise first-time setup");
+const setupClosed = await fetch(`${base}/api/auth/setup`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ name: "Desk Manager", email: "manager@example.com", password: "correct-horse", setupCode: process.env.MANAGER_SETUP_CODE }),
 });
-assert(setup.status === 201, "the first manager account can be created");
-const setupAgain = await fetch(`${base}/api/auth/setup`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ name: "Other", email: "other@example.com", password: "correct-horse", setupCode: process.env.MANAGER_SETUP_CODE }),
-});
-assert(setupAgain.status === 409, "public signup closes after the first manager");
+assert(setupClosed.status === 404, "public first-time setup is closed");
+const { createFirstManager } = await import("./access.js");
+await createFirstManager({ name: "Desk Manager", email: "manager@example.com", password: "correct-horse" });
 
 const wrong = await fetch(`${base}/api/auth/session`, {
   method: "POST",
@@ -403,6 +387,7 @@ const appSource = fs.readFileSync(new URL("../public/app.js", import.meta.url), 
 assert(appSource.includes("if (error.status === 401)") && appSource.includes("await renderLock()"), "a signed-out rep link shows the sign-in screen");
 assert(!appSource.includes('error.status === 401 && state.route?.name !== "share"'), "sign-in after a rep link returns to that deal page");
 assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resend"), "the desk has no Resend TC Email button");
+assert(!appSource.includes("Create manager account") && !appSource.includes("setupCode"), "the desk shows only the normal sign-in page");
 
 server.close();
 if (failed) {
