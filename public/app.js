@@ -33,7 +33,11 @@ async function api(url, options = {}) {
     const snippet = trimmed.replace(/\s+/g, " ").slice(0, 140);
     throw new Error(`Request failed (${res.status}). ${snippet}`);
   }
-  if (!res.ok && res.status !== 422) throw new Error(data.error || `Request failed (${res.status}).`);
+  if (!res.ok && res.status !== 422) {
+    const error = new Error(data.error || `Request failed (${res.status}).`);
+    error.status = res.status;
+    throw error;
+  }
   return { status: res.status, data };
 }
 
@@ -121,7 +125,7 @@ function prettyDate(value) {
   return `${Number(match[2])}/${Number(match[3])}/${match[1]}`;
 }
 
-function dealCard(deal) {
+function dealCard(deal, share = false) {
   const reps = (state.reps.length ? state.reps : ["Andrew", "Dominick", "Jonny"]).filter((rep) => !["Dakota", "AE", "DA", "AE & DA"].includes(rep));
   const progress = deal.sent ? "Sent to TC" : deal.ready ? "3/3 Ready for TC" : `${deal.complete}/3`;
   const secondary = [
@@ -150,18 +154,18 @@ function dealCard(deal) {
         ${detail("Signed", prettyDate(deal.date))}
       </dl>
       ${secondary.trim() ? `<details class="more"><summary>All contract details</summary><dl class="details">${secondary}</dl></details>` : ""}
-      <label class="rep-pick">Acquisitions rep
+      ${share ? "" : `<label class="rep-pick">Acquisitions rep
         <select data-set-rep="${deal.id}">
           ${reps.map((rep) => `<option ${rep === deal.rep ? "selected" : ""}>${esc(rep)}</option>`).join("")}
         </select>
         ${deal.repSource ? `<span class="source">${esc(deal.repSource)}</span>` : ""}
-      </label>
+      </label>`}
       <div class="card-foot">
         ${deal.signedContract ? `<a class="ghost" href="${esc(deal.signedContract.url)}">Download Signed Contract PDF</a>` : ""}
         <button class="linkish" type="button" data-copy="${esc(deal.repToken)}">Copy Rep Link</button>
       </div>
-      <div class="steps">${deal.steps.map((step, index) => stepCard(deal, step, index, false)).join("")}</div>
-      ${deal.sent ? "" : `<button class="primary push ${deal.ready ? "ready" : ""}" type="button" data-send="${deal.id}" ${deal.ready ? "" : "disabled"}>${deal.ready ? "Push to TC" : `${deal.complete} of 3 complete`}</button>`}
+      <div class="steps">${deal.steps.map((step, index) => stepCard(deal, step, index, share)).join("")}</div>
+      ${deal.sent ? "" : `<button class="primary push ${deal.ready ? "ready" : ""}" type="button" data-send="${deal.id}" data-share="${share ? "1" : ""}" ${deal.ready ? "" : "disabled"}>${deal.ready ? "Push to TC" : `${deal.complete} of 3 complete`}</button>`}
     </article>
   `;
 }
@@ -175,6 +179,11 @@ function sentDeals() {
 }
 
 function renderBoard() {
+  if (state.route.name === "share") {
+    const deal = state.deals.find((item) => item.repToken === state.route.token) || state.deals[0];
+    shell(deal ? `<div class="stack">${dealCard(deal, true)}</div>` : `<p class="empty">This checklist link is not on a deal.</p>`, true);
+    return;
+  }
   const deals = activeDeals();
   const sent = sentDeals();
   const hidden = new Set(["Dakota", "AE", "DA", "AE & DA", "Devin", "Nadine", "Ryan"]);
@@ -274,20 +283,47 @@ async function loadBoard() {
   state.reps = data.reps;
 }
 
+function renderLock() {
+  shell(`
+    <form class="form-card" id="passcode-form">
+      <h1>Manager passcode</h1>
+      <p class="sub">The full deal desk stays locked until the manager passcode is entered.</p>
+      <label>Passcode<input name="passcode" type="password" autocomplete="current-password" required /></label>
+      <button class="primary" type="submit">Open the desk</button>
+      <p class="sub" id="passcode-error"></p>
+    </form>
+  `);
+  document.getElementById("passcode-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const passcode = new FormData(event.currentTarget).get("passcode");
+    const res = await fetch("/api/auth/session", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ passcode }),
+    });
+    if (!res.ok) {
+      document.getElementById("passcode-error").textContent = "That passcode is not right.";
+      return;
+    }
+    state.deals = [];
+    await render();
+  });
+}
+
 async function render() {
   try {
     state.route = currentRoute();
-    if (!state.deals.length) await loadBoard();
     if (state.route.name === "share") {
-      let deal = state.deals.find((item) => item.repToken === state.route.token);
-      if (!deal) {
-        const { data } = await api(`/api/task/${state.route.token}`);
-        deal = data;
-        state.deals.unshift(data);
-      }
-      state.highlight = deal.id;
-      state.showSent = !!deal.sent;
-    } else if (state.route.name === "deal") {
+      const { data } = await api(`/api/task/${encodeURIComponent(state.route.token)}`);
+      state.deals = [data];
+      state.highlight = data.id;
+      state.showSent = !!data.sent;
+      renderBoard();
+      return;
+    }
+    if (!state.deals.length) await loadBoard();
+    if (state.route.name === "deal") {
       const match = state.deals.find((item) => String(item.id) === String(state.route.id));
       state.highlight = match?.id || Number(state.route.id);
       state.showSent = !!match?.sent;
@@ -296,6 +332,10 @@ async function render() {
     }
     renderBoard();
   } catch (error) {
+    if (error.status === 401 && state.route?.name !== "share") {
+      renderLock();
+      return;
+    }
     renderError(error);
   }
 }
@@ -414,12 +454,14 @@ async function changeRep(select) {
 
 async function markSent(event) {
   const id = event.currentTarget.dataset.send;
-  const { data } = await api(`/api/deals/${id}/sent`, { method: "POST" });
+  const share = event.currentTarget.dataset.share === "1";
+  const sentUrl = share ? `/api/task/${state.route.token}/sent` : `/api/deals/${id}/sent`;
+  const { data } = await api(sentUrl, { method: "POST" });
   state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
   state.highlight = null;
   renderBoard();
   toast("Pushed to TC", async () => {
-    const undone = await api(`/api/deals/${id}/sent`, {
+    const undone = await api(sentUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ undo: true }),

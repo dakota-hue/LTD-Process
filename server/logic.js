@@ -840,7 +840,7 @@ export async function createDeal(input, file, actor) {
     throw httpError(409, "A deal with this address is already on the board.");
   }
   const assigned = await assigneesFor({ hbsName: input.hbsName });
-  const repToken = crypto.randomBytes(9).toString("hex");
+  const repToken = crypto.randomBytes(24).toString("base64url");
   const info = await run(`
     INSERT INTO deals (
       street, city, state, county, zip, norm_key, sheet_stage, section, section_mode, deal_type, exit_strategy,
@@ -1178,17 +1178,30 @@ export async function settingsView() {
 
 const ACQ_KEYS = ["acq.arv", "acq.photos", "acq.openhouse"];
 
-export async function ensureRepToken(deal) {
-  if (deal.rep_token) return deal.rep_token;
-  const token = crypto.randomBytes(9).toString("hex");
-  await run("UPDATE deals SET rep_token = ? WHERE id = ? AND (rep_token IS NULL OR rep_token = '')", [token, deal.id]);
-  const fresh = await one("SELECT rep_token FROM deals WHERE id = ?", [deal.id]);
-  return fresh?.rep_token || token;
+export function strongRepToken() {
+  return crypto.randomBytes(24).toString("base64url");
 }
 
-export async function acqView(dealId) {
+export async function upgradeRepTokens() {
+  const rows = await many("SELECT id, rep_token FROM deals");
+  for (const row of rows) {
+    if (row.rep_token && String(row.rep_token).length >= 32) continue;
+    await run("UPDATE deals SET rep_token = ? WHERE id = ?", [strongRepToken(), row.id]);
+  }
+}
+
+export async function ensureRepToken(deal) {
+  if (deal.rep_token && String(deal.rep_token).length >= 32) return deal.rep_token;
+  const token = strongRepToken();
+  await run("UPDATE deals SET rep_token = ? WHERE id = ?", [token, deal.id]);
+  return token;
+}
+
+export async function acqView(dealId, scopeToken = "") {
   const deal = await loadDeal(dealId);
   const repToken = await ensureRepToken(deal);
+  const token = String(scopeToken || "");
+  const fileUrl = (id) => (token ? `/api/task/${encodeURIComponent(token)}/files/${id}` : `/api/files/${id}`);
   const tasks = annotate((await loadTasks(dealId)).filter((task) => ACQ_KEYS.includes(task.template_key)), deal);
   const files = await loadFiles(dealId);
   const steps = ACQ_KEYS.map((key) => {
@@ -1204,7 +1217,7 @@ export async function acqView(dealId) {
       instructions: task.instructions,
       done: key === "acq.arv" ? !!link : isDone(task),
       values: { answer: values.answer || "", datetime: values.datetime || "", asked: values.asked || "" },
-      file: file ? { id: file.id, name: file.display_name, url: `/api/files/${file.id}` } : null,
+      file: file ? { id: file.id, name: file.display_name, url: fileUrl(file.id) } : null,
       url: key === "acq.arv" ? readHttpUrl(deal.arv_sheet_url) : key === "acq.photos" ? readHttpUrl(deal.photos_url) : "",
     };
   }).filter(Boolean);
@@ -1230,7 +1243,7 @@ export async function acqView(dealId) {
     occupancy: deal.occupancy || "",
     additionalTerms: deal.additional_terms || "",
     envelopeId: deal.docusign_envelope_id || "",
-    signedContract: signed ? { id: signed.id, name: signed.display_name, url: `/api/files/${signed.id}` } : null,
+    signedContract: signed ? { id: signed.id, name: signed.display_name, url: fileUrl(signed.id) } : null,
     arvSheetUrl: readHttpUrl(deal.arv_sheet_url),
     photosUrl: readHttpUrl(deal.photos_url),
     complete,
@@ -1280,7 +1293,9 @@ export async function acqBoard() {
 }
 
 export async function dealByRepToken(token) {
-  const deal = await one("SELECT * FROM deals WHERE rep_token = ?", [token]);
+  const value = String(token || "");
+  if (value.length < 32) throw httpError(404, "This rep link is not on a deal.");
+  const deal = await one("SELECT * FROM deals WHERE rep_token = ?", [value]);
   if (!deal) throw httpError(404, "This rep link is not on a deal.");
   return deal;
 }
