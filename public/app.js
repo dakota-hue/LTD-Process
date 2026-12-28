@@ -326,6 +326,7 @@ async function renderLock() {
       ${needsSetup ? `<label>Name<input name="name" autocomplete="name" required /></label>` : ""}
       <label>Email<input name="email" type="email" autocomplete="username" required /></label>
       <label>Password<input name="password" type="password" autocomplete="${needsSetup ? "new-password" : "current-password"}" required /></label>
+      ${needsSetup ? `<label>Setup code<input name="setupCode" type="password" autocomplete="one-time-code" required /></label>` : ""}
       <button class="primary" type="submit">${needsSetup ? "Create account" : "Sign in"}</button>
       <p class="sub" id="account-error"></p>
     </form>
@@ -341,6 +342,7 @@ async function renderLock() {
         name: form.get("name"),
         email: form.get("email"),
         password: form.get("password"),
+        setupCode: form.get("setupCode"),
       }),
     });
     const data = await res.json().catch(() => ({}));

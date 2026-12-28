@@ -161,8 +161,16 @@ export async function startAccountSession(req, res) {
   return { id: user.id, name: user.name, email: user.email, role: user.role, title: user.title };
 }
 
+export function requireSetupCode(given) {
+  const expected = process.env.MANAGER_SETUP_CODE?.trim() || "";
+  if (!expected) throw httpError(503, "Manager setup is not configured.");
+  if (!sameSecret(String(given ?? ""), expected)) throw httpError(401, "That setup code is not right.");
+}
+
 export async function finishSetup(req, res) {
   if (!allowRate(`setup:${clientKey(req)}`, 5)) throw httpError(429, "Too many attempts. Wait a few minutes.");
+  if (await passwordAccountCount()) throw httpError(409, "The manager account is already set up.");
+  requireSetupCode(req.body?.setupCode);
   const id = await createFirstManager(req.body || {});
   await setSession(res, id);
 }
