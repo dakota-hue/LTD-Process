@@ -223,6 +223,13 @@ export async function buildApp() {
     res.json(deal);
   }));
   app.post("/api/deals/:id/sent", asyncRoute(async (req, res) => {
+    if (req.body?.resend) {
+      const { resendHandoffEmail } = await import("./handoff-email.js");
+      const deal = await acqView(Number(req.params.id));
+      deal.emailStatus = await resendHandoffEmail(deal.id);
+      res.json(deal);
+      return;
+    }
     const deal = req.body?.undo
       ? await undoSentToTc(Number(req.params.id))
       : await markSentToTc(Number(req.params.id));

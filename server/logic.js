@@ -1401,7 +1401,10 @@ export async function markSentToTc(dealId) {
   const extras = parseJson(deal.extras, {});
   extras.sentToTc = true;
   await run("UPDATE deals SET extras = ?, section = 'sent_to_tc', section_mode = 'manual', updated_at = ? WHERE id = ?", [JSON.stringify(extras), nowIso(), dealId]);
-  return acqView(dealId);
+  const view = await acqView(dealId);
+  const { sendHandoffEmail } = await import("./handoff-email.js");
+  view.emailStatus = await sendHandoffEmail(dealId);
+  return view;
 }
 
 export async function undoSentToTc(dealId) {

@@ -163,7 +163,32 @@ const houseDone = await fetch(`${base}/api/deals/${createdBody.id}/tasks/${house
 const houseBody = await houseDone.json();
 assert(houseDone.ok && houseBody.deal.ready, "all three steps are ready for TC");
 const sent = await fetch(`${base}/api/deals/${createdBody.id}/sent`, { method: "POST" });
-assert(sent.ok && (await sent.json()).sent, "mark sent to TC stays in the app");
+const sentBody = await sent.json();
+assert(sent.ok && sentBody.sent, "mark sent to TC stays in the app");
+assert(sentBody.emailStatus?.sent === false && /Resend API key/.test(sentBody.emailStatus.reason || ""), "push to TC reports that the handoff email is not configured");
+const { formatHandoffEmail } = await import("./handoff-email.js");
+const formatted = formatHandoffEmail({
+  address: "419 W Pontiac St",
+  rep: "Andrew",
+  repEmail: "andrew@selltoltd.com",
+  seller: "Sample Seller",
+  price: 55000,
+  arvSheetUrl: "https://docs.google.com/spreadsheets/d/pontiac-arv",
+  steps: [
+    { key: "acq.photos", values: { answer: "no", asked: "yes" } },
+    { key: "acq.openhouse", values: { answer: "yes", datetime: "2026-12-20T15:30" } },
+  ],
+});
+assert(formatted.subject === "TC Handoff: 419 W Pontiac St (Andrew)", "handoff subject names the property and rep");
+assert(formatted.text.includes("ARV sheet: https://docs.google.com/spreadsheets/d/pontiac-arv") && formatted.text.includes("Did you ask? Yes") && formatted.html.includes("Open this deal in LTD Process"), "handoff email includes the checklist and desk link");
+assert(!formatted.text.includes("Seller email:"), "blank handoff fields are omitted");
+const resent = await fetch(`${base}/api/deals/${createdBody.id}/sent`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ resend: true }),
+});
+const resentBody = await resent.json();
+assert(resent.ok && resentBody.sent && resentBody.emailStatus?.sent === false, "resend reports email status without changing the handoff");
 
 const badArv = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
   method: "POST",

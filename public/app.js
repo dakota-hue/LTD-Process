@@ -81,6 +81,7 @@ function shell(body, share = false, signedIn = true) {
   document.querySelectorAll("[data-rep]").forEach((select) => select.addEventListener("change", () => { state.rep = select.value; render(); }));
   document.querySelectorAll("[data-choice]").forEach((button) => button.addEventListener("click", onChoice));
   document.querySelectorAll("[data-send]").forEach((button) => button.addEventListener("click", markSent));
+  document.querySelectorAll("[data-resend]").forEach((button) => button.addEventListener("click", resendHandoff));
   document.querySelectorAll("[data-set-rep]").forEach((select) => select.addEventListener("change", () => changeRep(select)));
   document.querySelectorAll("[data-when]").forEach((input) => input.addEventListener("change", async () => {
     const values = stepValues(input.dataset.when);
@@ -170,7 +171,7 @@ function dealCard(deal, share = false) {
         <button class="linkish" type="button" data-copy="${esc(deal.repToken)}">Copy Rep Link</button>
       </div>
       <div class="steps">${deal.steps.map((step, index) => stepCard(deal, step, index, share)).join("")}</div>
-      ${deal.sent ? "" : `<button class="primary push ${deal.ready ? "ready" : ""}" type="button" data-send="${deal.id}" data-share="${share ? "1" : ""}" ${deal.ready ? "" : "disabled"}>${deal.ready ? "Push to TC" : `${deal.complete} of 3 complete`}</button>`}
+      ${deal.sent ? (share ? "" : `<button class="ghost" type="button" data-resend="${deal.id}">Resend TC Email</button>`) : `<button class="primary push ${deal.ready ? "ready" : ""}" type="button" data-send="${deal.id}" data-share="${share ? "1" : ""}" ${deal.ready ? "" : "disabled"}>${deal.ready ? "Push to TC" : `${deal.complete} of 3 complete`}</button>`}
     </article>
   `;
 }
@@ -506,7 +507,7 @@ async function markSent(event) {
   state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
   state.highlight = null;
   renderBoard();
-  toast("Pushed to TC", async () => {
+  toast(handoffNote(data.emailStatus), async () => {
     const undone = await api(sentUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -517,6 +518,23 @@ async function markSent(event) {
     render();
     toast("Back on the list");
   });
+}
+
+function handoffNote(status) {
+  if (status?.sent) return `Pushed to TC — handoff email sent to ${status.to}`;
+  if (status?.reason) return `Pushed to TC — ${status.reason}`;
+  return "Pushed to TC";
+}
+
+async function resendHandoff(event) {
+  const id = event.currentTarget.dataset.resend;
+  const { data } = await api(`/api/deals/${id}/sent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ resend: true }),
+  });
+  const status = data.emailStatus;
+  toast(status?.sent ? `Handoff email sent to ${status.to}` : (status?.reason || "The handoff email could not be sent."));
 }
 
 async function boot() {
