@@ -1291,6 +1291,7 @@ export async function acqView(dealId, scopeToken = "") {
     contractType: deal.contract_type || "",
     occupancy: deal.occupancy || "",
     additionalTerms: deal.additional_terms || "",
+    additionalNotes: deal.additional_notes || "",
     envelopeId: deal.docusign_envelope_id || "",
     signedContract: signed?.public_id ? { id: signed.public_id, name: signed.display_name, url: fileUrl(signed.public_id) } : null,
     arvSheetUrl: readHttpUrl(deal.arv_sheet_url),
@@ -1312,6 +1313,10 @@ export async function saveDealLinks(dealId, input, actor) {
   if (!hasArv && !hasPhotos) throw httpError(400, "Paste a link to save.");
   if (hasArv) {
     const url = requireHttpUrl(input.arvSheetUrl ?? input.arv_sheet_url, "The ARV sheet link");
+    if (url) {
+      const { assertPubliclyShared } = await import("./public-link.js");
+      await assertPubliclyShared(url);
+    }
     await run("UPDATE deals SET arv_sheet_url = ?, updated_at = ? WHERE id = ?", [url || null, nowIso(), dealId]);
   }
   if (hasPhotos) {
@@ -1332,6 +1337,14 @@ export async function saveDealLinks(dealId, input, actor) {
     }
   }
   await recompute(dealId, actor);
+  return acqView(dealId);
+}
+
+export async function saveAdditionalNotes(dealId, notes) {
+  await loadDeal(dealId);
+  const text = String(notes ?? "").trim();
+  if (text.length > 4000) throw httpError(400, "Additional notes must be 4000 characters or fewer.");
+  await run("UPDATE deals SET additional_notes = ?, updated_at = ? WHERE id = ?", [text || null, nowIso(), dealId]);
   return acqView(dealId);
 }
 
