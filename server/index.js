@@ -332,9 +332,11 @@ export async function buildApp() {
       await requireRepBudget(req);
       const deal = await dealByRepToken(req.params.token);
       await requireDealAccess(req.actor, deal.id);
-      await saveDealLinks(deal.id, req.body || {}, null);
+      const saved = await saveDealLinks(deal.id, req.body || {}, null);
       broadcast();
-      res.json(await acqView(deal.id, req.params.token));
+      const view = await acqView(deal.id, req.params.token);
+      if (saved?.arvAddressWarning) view.arvAddressWarning = saved.arvAddressWarning;
+      res.json(view);
     }));
     app.post(`${prefix}/:token/notes`, asyncRoute(async (req, res) => {
       await requireRepBudget(req);

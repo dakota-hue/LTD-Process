@@ -410,7 +410,11 @@ function openHouseUnavailable(step) {
 }
 
 function unavailableButtonAttrs(selected) {
-  return selected ? ` disabled aria-pressed="true"` : ` aria-pressed="false"`;
+  return selected ? ` aria-pressed="true"` : ` aria-pressed="false"`;
+}
+
+function sellerUnavailableSelected(button) {
+  return button.getAttribute("aria-pressed") === "true" || button.classList.contains("selected");
 }
 
 function houseUnavailableButton(deal, step, share) {
@@ -671,11 +675,13 @@ async function markOpenHouseAsked(button) {
 }
 
 async function markOpenHouseUnavailable(button) {
-  if (button.disabled) return;
   const dealId = Number(button.dataset.deal);
-  if (state.housePick[dealId]) state.housePick[dealId] = { ...state.housePick[dealId], open: false };
-  state.openHouse = null;
-  await saveStep(button.dataset.deal, button.dataset.step, "acq.openhouse", { sellerUnavailable: "yes" }, null, button.dataset.share === "1");
+  const selected = sellerUnavailableSelected(button);
+  if (!selected) {
+    if (state.housePick[dealId]) state.housePick[dealId] = { ...state.housePick[dealId], open: false };
+    state.openHouse = null;
+  }
+  await saveStep(button.dataset.deal, button.dataset.step, "acq.openhouse", { sellerUnavailable: selected ? "" : "yes" }, null, button.dataset.share === "1");
 }
 
 async function clearOpenHouse(button) {
@@ -885,10 +891,12 @@ function closePhotoCalendar() {
 }
 
 async function markPhotoUnavailable(button) {
-  if (button.disabled) return;
   const dealId = Number(button.dataset.deal);
-  if (state.photoPick[dealId]) state.photoPick[dealId] = { ...state.photoPick[dealId], open: false };
-  await saveStep(button.dataset.deal, button.dataset.step, "acq.photos", { sellerUnavailable: "yes" }, null, button.dataset.share === "1");
+  const selected = sellerUnavailableSelected(button);
+  if (!selected && state.photoPick[dealId]) {
+    state.photoPick[dealId] = { ...state.photoPick[dealId], open: false };
+  }
+  await saveStep(button.dataset.deal, button.dataset.step, "acq.photos", { sellerUnavailable: selected ? "" : "yes" }, null, button.dataset.share === "1");
 }
 
 async function loadPhotoAvailability(dealId, force = false) {
@@ -966,14 +974,15 @@ function notesField(deal, share) {
 }
 
 function arvStatusLine(deal) {
-  if (state.arvWarning?.dealId === deal.id) {
-    return `<p class="warn" id="arv-warning">${esc(state.arvWarning.message)}</p>`;
-  }
-  if (state.arvStatus?.dealId === deal.id && state.arvStatus.message) {
-    const kind = state.arvStatus.kind === "saved" ? "arv-saved" : "sub";
-    return `<p class="${kind}" id="arv-status">${esc(state.arvStatus.message)}</p>`;
-  }
-  return "";
+  const warning = state.arvWarning?.dealId === deal.id
+    ? (state.arvWarning.kind === "address"
+      ? `<p class="arv-address-warn" id="arv-warning"><span aria-hidden="true">⚠</span> ${esc(state.arvWarning.message)}</p>`
+      : `<p class="warn" id="arv-warning">${esc(state.arvWarning.message)}</p>`)
+    : "";
+  const status = state.arvStatus?.dealId === deal.id && state.arvStatus.message
+    ? `<p class="${state.arvStatus.kind === "saved" ? "arv-saved" : "sub"}" id="arv-status">${esc(state.arvStatus.message)}</p>`
+    : "";
+  return `${status}${warning}`;
 }
 
 function queueArvAutosave(input, immediate) {
@@ -1259,7 +1268,9 @@ async function saveStep(dealId, stepId, key, values, file, share) {
   const url = share ? `/api/checklist/${state.route.token}/submit` : `/api/deals/${dealId}/tasks/${stepId}/submit`;
   try {
     const { data, status } = await api(url, { method: "POST", body });
-    if (status === 422) toast(data.missing?.[0]?.message || data.error || "Still needs an answer");
+    const unselectingUnavailable = values.sellerUnavailable === "";
+    if (status === 422 && unselectingUnavailable && data.deal) toast("Saved");
+    else if (status === 422) toast(data.missing?.[0]?.message || data.error || "Still needs an answer");
     else if (data.deal) toast("Saved");
     if (data.deal) {
       state.deal = data.deal;
@@ -1368,7 +1379,7 @@ async function saveLinkField(input) {
   if (value === saved || (!value && !saved)) {
     if (field === "arv" && value && value === saved) {
       state.arvStatus = { dealId: Number(dealId), kind: "saved", message: "Saved" };
-      state.arvWarning = null;
+      if (state.arvWarning?.kind !== "address") state.arvWarning = null;
     }
     return;
   }
@@ -1416,8 +1427,10 @@ async function saveLinkField(input) {
     state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
     if (state.editing) delete state.editing[`${data.id}:${field}`];
     if (field === "arv") {
-      state.arvWarning = null;
       state.arvStatus = { dealId: data.id, kind: "saved", message: "Saved" };
+      state.arvWarning = data.arvAddressWarning
+        ? { dealId: data.id, kind: "address", message: data.arvAddressWarning }
+        : null;
       state.arvCheck[dealId] = { inFlight: false, value, savedValue: value, status: "saved" };
     }
     state.highlight = data.id;
@@ -1428,7 +1441,10 @@ async function saveLinkField(input) {
     if (field === "arv") {
       const typed = value;
       state.arvCheck[dealId] = { inFlight: false, value, status: "private" };
-      state.arvWarning = { dealId: Number(dealId), message: error.message };
+      state.arvWarning = {
+        dealId: Number(dealId),
+        message: error.message,
+      };
       state.arvStatus = null;
       renderBoard();
       const again = document.querySelector(`[data-link="arv"][data-deal="${dealId}"]`);

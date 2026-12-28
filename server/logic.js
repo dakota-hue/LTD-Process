@@ -251,6 +251,11 @@ function sellerUnavailable(values) {
   return values?.sellerUnavailable === "yes" || values?.sellerUnavailable === true;
 }
 
+function unmarkingSellerUnavailable(incoming) {
+  if (!incoming || !Object.prototype.hasOwnProperty.call(incoming, "sellerUnavailable")) return false;
+  return incoming.sellerUnavailable !== "yes" && incoming.sellerUnavailable !== true;
+}
+
 export function openHouseStepSatisfied(task) {
   const values = parseJson(task?.gate_json, {});
   if (sellerUnavailable(values)) return true;
@@ -1144,6 +1149,14 @@ async function applyOpenHouseSchedule(deal, previous, gateState, incoming = {}) 
     cleared.asked = "";
     return cleared;
   }
+  if (unmarkingSellerUnavailable(incoming)) {
+    gateState.sellerUnavailable = "";
+    gateState.asked = "";
+    gateState.datetime = "";
+    gateState.openHouseSlotStartIso = "";
+    if (gateState.answer === "yes" || gateState.answer === "clear") gateState.answer = "";
+    return gateState;
+  }
   const clearing = gateState.clear === true || incoming.clear === true;
   if (clearing) {
     const cleared = await clearOpenHouseSchedule(deal, gateState);
@@ -1235,6 +1248,14 @@ async function applyPhotoSchedule(deal, previous, gateState, incoming = {}) {
     cleared.sellerUnavailable = "yes";
     cleared.asked = "";
     return cleared;
+  }
+  if (unmarkingSellerUnavailable(incoming)) {
+    gateState.sellerUnavailable = "";
+    gateState.asked = "";
+    gateState.datetime = "";
+    gateState.photoSlotStartIso = "";
+    if (gateState.answer === "yes" || gateState.answer === "clear") gateState.answer = "";
+    return gateState;
   }
   const clearing = gateState.clear === true || gateState.answer === "no" || gateState.answer === "clear";
   if (clearing) {
@@ -1594,11 +1615,17 @@ export async function saveDealLinks(dealId, input, actor) {
   const hasArv = Object.prototype.hasOwnProperty.call(input || {}, "arvSheetUrl") || Object.prototype.hasOwnProperty.call(input || {}, "arv_sheet_url");
   const hasPhotos = Object.prototype.hasOwnProperty.call(input || {}, "photosUrl") || Object.prototype.hasOwnProperty.call(input || {}, "photos_url");
   if (!hasArv && !hasPhotos) throw httpError(400, "Paste a link to save.");
+  let arvAddressWarningText = "";
   if (hasArv) {
     const url = requireHttpUrl(input.arvSheetUrl ?? input.arv_sheet_url, "The ARV sheet link");
     if (url) {
-      const { assertPubliclyShared } = await import("./public-link.js");
+      const { assertPubliclyShared, inspectArvAddress, arvAddressWarning } = await import("./public-link.js");
       await assertPubliclyShared(url);
+      const current = await loadDeal(dealId);
+      const inspection = await inspectArvAddress(url, current.street || "");
+      if (inspection.readable && !inspection.matched) {
+        arvAddressWarningText = arvAddressWarning(inspection.title || inspection.detectedTitle);
+      }
     }
     await run("UPDATE deals SET arv_sheet_url = ?, updated_at = ? WHERE id = ?", [url || null, nowIso(), dealId]);
   }
@@ -1631,7 +1658,9 @@ export async function saveDealLinks(dealId, input, actor) {
     }
   }
   await recompute(dealId, actor);
-  return acqView(dealId);
+  const view = await acqView(dealId);
+  if (hasArv) view.arvAddressWarning = arvAddressWarningText;
+  return view;
 }
 
 export async function saveAdditionalNotes(dealId, notes) {
