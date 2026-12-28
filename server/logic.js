@@ -828,15 +828,18 @@ export async function retireRemovedReps() {
   }
 }
 
-export async function createDeal(input, file, actor) {
+export async function createDeal(input, file, actor, options = {}) {
   const street = String(input.street || input.address || "").trim();
   const zip = String(input.zip || "46802").trim();
   if (!street) throw httpError(400, "Property address is required.");
   if (!input.hbsName) throw httpError(400, "Choose the acquisitions rep.");
   input = { ...input, hbsName: activeRepName(input.hbsName) };
   const dateUc = input.dateUc || todayISO();
-  const key = normKey(street, zip);
-  if (await one("SELECT id FROM deals WHERE norm_key = ?", [key])) {
+  let key = normKey(street, zip);
+  if (options.allowDuplicateAddress) {
+    const suffix = String(options.duplicateKey || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (suffix) key = `${key}|${suffix}`;
+  } else if (await one("SELECT id FROM deals WHERE norm_key = ?", [key])) {
     throw httpError(409, "A deal with this address is already on the board.");
   }
   const assigned = await assigneesFor({ hbsName: input.hbsName });
@@ -1350,7 +1353,7 @@ export async function importSignedContract(input, pdf) {
     hbsName: rep,
     purchasePrice: input.purchase_price ?? input.purchasePrice,
     dateUc: signed || todayISO(),
-  }, null, null);
+  }, null, null, { allowDuplicateAddress: true, duplicateKey: envelope });
   await run(`
     UPDATE deals SET
       contract_type = ?, acquisitions_rep_email = ?, rep_source = ?, seller_name = ?, seller_email = ?,
