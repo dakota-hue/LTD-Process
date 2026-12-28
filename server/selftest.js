@@ -321,6 +321,96 @@ const imported = await fetch(`${base}/api/intake/signed-contract`, {
 });
 const importedBody = await imported.json();
 assert(imported.status === 201 && importedBody.deal.signedContract?.url, "intake stores a signed contract");
+assert(importedBody.rep_email_sent === false && /Resend API key/.test(importedBody.rep_email_error || ""), "a new intake reports when the rep email is not configured");
+
+const { formatRepReadyEmail, repReadyRecipient } = await import("./handoff-email.js");
+assert(repReadyRecipient({ repEmail: "dakota@selltoltd.com", rep: "Andrew" }) === "dakota@selltoltd.com", "rep email prefers the intake signer address");
+assert(repReadyRecipient({ repEmail: "", rep: "Andrew" }) === "andrew@selltoltd.com", "rep email falls back to the rep mailbox");
+assert(repReadyRecipient({ repEmail: "", rep: "" }) === "", "rep email skips cleanly when no address exists");
+const readyMail = formatRepReadyEmail({
+  address: "88 Contract Ave",
+  seller: "Sample Seller",
+  price: 55000,
+  date: "2026-12-17",
+  rep: "Andrew",
+  repToken: "abc123tokenvalueabc123tokenvalue",
+});
+assert(readyMail.subject === "New Signed Contract Ready: 88 Contract Ave", "rep email subject names the property");
+assert(readyMail.text.includes("ARV Sheet, Photos, and Open House") && readyMail.html.includes("Open your checklist") && readyMail.taskUrl === "https://ltd-process.apps.grok.bot/task/abc123tokenvalueabc123tokenvalue", "rep email links straight to the checklist");
+
+const mailFetch = globalThis.fetch;
+process.env.RESEND_API_KEY = "re_test_key";
+resetHandoffDomainCache();
+let repMailCount = 0;
+let lastRepMail = null;
+globalThis.fetch = async (url, options = {}) => {
+  const target = String(url);
+  if (target.startsWith("https://api.resend.com/domains")) {
+    return new Response(JSON.stringify({ data: [{ name: "selltoltd.com", status: "verified" }] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  if (target.startsWith("https://api.resend.com/emails")) {
+    const payload = JSON.parse(options.body || "{}");
+    if (String(payload.subject || "").startsWith("New Signed Contract Ready:")) {
+      repMailCount += 1;
+      lastRepMail = payload;
+    }
+    return new Response(JSON.stringify({ id: "email_1" }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  return mailFetch(url, options);
+};
+const mailed = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: intakeHeaders,
+  body: JSON.stringify({
+    property_address: "15 Rep Mail St",
+    acquisitions_rep: "Andrew",
+    acquisitions_rep_email: "dakota@selltoltd.com",
+    seller_name: "Mail Seller",
+    purchase_price: 61000,
+    signed_date: "2026-12-18",
+    docusign_envelope_id: "ENV-REP-MAIL-1",
+  }),
+});
+const mailedBody = await mailed.json();
+assert(mailed.status === 201 && mailedBody.rep_email_sent === true, "a new signed contract emails the acquisitions rep");
+assert(repMailCount === 1 && lastRepMail?.to?.[0] === "dakota@selltoltd.com" && lastRepMail?.from === "LTD Process <deals@selltoltd.com>", "the rep email uses the signer address and verified from domain");
+assert(String(lastRepMail?.subject || "") === "New Signed Contract Ready: 15 Rep Mail St" && String(lastRepMail?.html || "").includes(`/task/${mailedBody.deal.repToken}`), "the rep email includes the checklist link");
+const mailedAgain = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: intakeHeaders,
+  body: JSON.stringify({
+    property_address: "15 Rep Mail St",
+    acquisitions_rep: "Andrew",
+    acquisitions_rep_email: "dakota@selltoltd.com",
+    docusign_envelope_id: "ENV-REP-MAIL-1",
+  }),
+});
+const mailedAgainBody = await mailedAgain.json();
+assert(mailedAgain.status === 200 && mailedAgainBody.rep_email_sent === false && repMailCount === 1, "a duplicate intake does not send another rep email");
+globalThis.fetch = async (url, options = {}) => {
+  if (String(url).startsWith("https://api.resend.com/emails")) {
+    return new Response(JSON.stringify({ statusCode: 403, message: "The selltoltd.com domain is not verified." }), { status: 403, headers: { "Content-Type": "application/json" } });
+  }
+  if (String(url).startsWith("https://api.resend.com/domains")) {
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  return mailFetch(url, options);
+};
+resetHandoffDomainCache();
+const mailFail = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: intakeHeaders,
+  body: JSON.stringify({
+    property_address: "16 Rep Fail St",
+    acquisitions_rep: "Andrew",
+    docusign_envelope_id: "ENV-REP-MAIL-FAIL",
+  }),
+});
+const mailFailBody = await mailFail.json();
+assert(mailFail.status === 201 && mailFailBody.deal?.id && mailFailBody.rep_email_sent === false && /domain is not verified/.test(mailFailBody.rep_email_error || ""), "a rejected rep email still leaves the new deal imported");
+globalThis.fetch = mailFetch;
+delete process.env.RESEND_API_KEY;
+resetHandoffDomainCache();
 const fileId = importedBody.deal.signedContract.url.split("/").pop();
 assert(/^[0-9a-f-]{36}$/i.test(fileId), "file links use an unguessable id");
 const openFile = await nativeFetch(`${base}/api/files/${fileId}`);
@@ -485,6 +575,7 @@ assert(appSource.includes("if (error.status === 401)") && appSource.includes("aw
 assert(!appSource.includes('error.status === 401 && state.route?.name !== "share"'), "sign-in after a rep link returns to that deal page");
 assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resend"), "the desk has no Resend TC Email button");
 assert(!appSource.includes("Create manager account") && !appSource.includes("setupCode"), "the desk shows only the normal sign-in page");
+assert(appSource.includes("await render()") && appSource.includes("location.pathname"), "sign-in returns to the checklist path the rep opened");
 
 server.close();
 if (failed) {

@@ -1,7 +1,12 @@
 import { asBuffer, one } from "./db.js";
+import { HBS_EMAIL } from "./fields.js";
 import { acqView, readHttpUrl } from "./logic.js";
 
-const APP_URL = "https://ltd-process.apps.grok.bot";
+const DEFAULT_APP_URL = "https://ltd-process.apps.grok.bot";
+
+export function appOrigin() {
+  return String(process.env.APP_URL || process.env.LTD_APP_URL || DEFAULT_APP_URL).trim().replace(/\/$/, "") || DEFAULT_APP_URL;
+}
 const DOMAIN_CACHE_MS = 10 * 60 * 1000;
 let domainCache = { at: 0, domains: null };
 
@@ -71,7 +76,7 @@ export function formatHandoffEmail(deal) {
     "",
     ...items.map(([label, value]) => `${label}: ${value}`),
     "",
-    `Open LTD Process: ${APP_URL}`,
+    `Open LTD Process: ${appOrigin()}`,
   ].join("\n");
   const htmlRows = items.map(([label, value]) => {
     const safe = esc(value);
@@ -85,7 +90,7 @@ export function formatHandoffEmail(deal) {
       <p style="margin:0 0 4px;font-size:12px;letter-spacing:.08em;color:#5c6570">LTD PROPERTY GROUP</p>
       <h1 style="margin:0 0 16px;font-size:22px">TC Handoff</h1>
       <table style="border-collapse:collapse;width:100%">${htmlRows}</table>
-      <p style="margin:20px 0 0"><a href="${APP_URL}" style="color:#1d4f91">Open this deal in LTD Process</a></p>
+      <p style="margin:20px 0 0"><a href="${appOrigin()}" style="color:#1d4f91">Open this deal in LTD Process</a></p>
     </div>
   </body></html>`;
   return { subject, text, html };
@@ -171,7 +176,7 @@ export async function handoffFromAddress() {
   return "LTD Process <onboarding@resend.dev>";
 }
 
-async function sendWithResend({ to, from, subject, text, html, attachment }) {
+export async function sendWithResend({ to, from, subject, text, html, attachment }) {
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: resendHeaders(),
@@ -193,7 +198,7 @@ async function sendWithResend({ to, from, subject, text, html, attachment }) {
   }
 }
 
-async function sendWithSmtp({ to, from, subject, text, html, attachment }) {
+export async function sendWithSmtp({ to, from, subject, text, html, attachment }) {
   const nodemailer = await import("nodemailer");
   const port = Number(process.env.SMTP_PORT || 587);
   const transport = nodemailer.createTransport({
@@ -237,5 +242,71 @@ export async function sendHandoffEmail(dealId) {
       sent: false,
       reason: reason || "The deal was pushed to TC, but the handoff email could not be sent.",
     };
+  }
+}
+
+export function repReadyRecipient(deal) {
+  const direct = String(deal?.repEmail || deal?.acquisitions_rep_email || "").trim();
+  if (direct.includes("@")) return direct;
+  const fallback = String(HBS_EMAIL[deal?.rep || deal?.hbs_name] || "").trim();
+  return fallback.includes("@") ? fallback : "";
+}
+
+export function formatRepReadyEmail(deal) {
+  const address = deal.address || deal.street || "the property";
+  const taskUrl = `${appOrigin()}/task/${deal.repToken || deal.rep_token || ""}`;
+  const subject = `New Signed Contract Ready: ${address}`;
+  const details = [
+    ["Property address", address],
+    ["Seller", deal.seller || deal.seller_name || ""],
+    ["Purchase price", deal.price != null && deal.price !== "" ? money(deal.price) : money(deal.purchase_price)],
+    ["Signed date", deal.date || deal.signed_date || ""],
+    ["Acquisitions rep", deal.rep || deal.hbs_name || ""],
+  ].filter(([, value]) => String(value || "").trim());
+  const text = [
+    subject,
+    "",
+    "Your signed contract from LTD AutoDoc is now in LTD Process and ready for your Acquisitions checklist: ARV Sheet, Photos, and Open House.",
+    "",
+    ...details.map(([label, value]) => `${label}: ${value}`),
+    "",
+    `Open your checklist: ${taskUrl}`,
+  ].join("\n");
+  const htmlRows = details.map(([label, value]) => (
+    `<tr><td style="padding:6px 12px 6px 0;color:#5c6570;vertical-align:top">${esc(label)}</td><td style="padding:6px 0">${esc(value)}</td></tr>`
+  )).join("");
+  const html = `<!DOCTYPE html><html><body style="margin:0;background:#f4f6f8;font-family:Arial,sans-serif;color:#1b1f24">
+    <div style="max-width:640px;margin:24px auto;background:#fff;border:1px solid #e3e7ec;border-radius:12px;padding:24px">
+      <p style="margin:0 0 4px;font-size:12px;letter-spacing:.08em;color:#5c6570">LTD PROPERTY GROUP</p>
+      <h1 style="margin:0 0 16px;font-size:22px">New Signed Contract Ready</h1>
+      <p style="margin:0 0 16px">Your signed contract from LTD AutoDoc is now in <strong>LTD Process</strong> and ready for you to complete your Acquisitions checklist: ARV Sheet, Photos, and Open House.</p>
+      <table style="border-collapse:collapse;width:100%">${htmlRows}</table>
+      <p style="margin:24px 0 0"><a href="${esc(taskUrl)}" style="display:inline-block;background:#1d4f91;color:#fff;text-decoration:none;padding:12px 18px;border-radius:8px">Open your checklist</a></p>
+      <p style="margin:12px 0 0"><a href="${esc(taskUrl)}" style="color:#1d4f91">${esc(taskUrl)}</a></p>
+    </div>
+  </body></html>`;
+  return { subject, text, html, taskUrl };
+}
+
+export async function sendRepReadyEmail(dealId) {
+  const deal = await acqView(dealId);
+  const to = repReadyRecipient(deal);
+  if (!to) return { sent: false, reason: "No acquisitions rep email is available." };
+  const message = formatRepReadyEmail(deal);
+  const resendKey = process.env.RESEND_API_KEY?.trim() || "";
+  const smtpHost = process.env.SMTP_HOST?.trim() || "";
+  if (!resendKey && !smtpHost) {
+    return { sent: false, reason: "Add a Resend API key before the rep email can be sent." };
+  }
+  try {
+    const from = resendKey
+      ? await handoffFromAddress()
+      : (process.env.SMTP_FROM?.trim() || process.env.TC_HANDOFF_FROM?.trim() || process.env.SMTP_USER || "LTD Process <onboarding@resend.dev>");
+    if (resendKey) await sendWithResend({ to, from, subject: message.subject, text: message.text, html: message.html });
+    else await sendWithSmtp({ to, from, subject: message.subject, text: message.text, html: message.html });
+    return { sent: true, to };
+  } catch (error) {
+    console.error("Rep ready email failed", error);
+    return { sent: false, reason: String(error?.message || "The rep email could not be sent.") };
   }
 }
