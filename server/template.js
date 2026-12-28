@@ -25,7 +25,7 @@ export const DEFAULT_TEMPLATE = [
     phase: "Acquisitions",
     sort: 20,
     title: "Photos Scheduled?",
-    instructions: "Yes needs a date and time. No asks whether you asked.",
+    instructions: "Yes needs an open time on Nathan's schedule. No asks whether you asked.",
     gate: "form",
     required: 1,
     optional: 0,

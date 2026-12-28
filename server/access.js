@@ -206,6 +206,10 @@ export async function requireRepBudget(req) {
   if (!await allowRate(`rep:${clientKey(req)}`, 30)) throw httpError(429, "Too many checklist updates. Wait a few minutes.");
 }
 
+export async function requireLoginStatusBudget(req) {
+  if (!await allowRate(`task-login:${clientKey(req)}`, 20)) throw httpError(429, "Too many attempts. Wait a few minutes.");
+}
+
 export function contractPdf(body) {
   const raw = String(body?.signed_contract_pdf_base64 || "");
   if (!raw) return null;
@@ -313,6 +317,14 @@ export async function taskLoginStatus(token) {
     needsSetup: !!email && !hasPassword(user) && !manager,
     name,
     email,
+  };
+}
+
+export function publicTaskLoginStatus(status) {
+  return {
+    needsSetup: !!status?.needsSetup,
+    name: String(status?.name || ""),
+    email: String(status?.email || ""),
   };
 }
 

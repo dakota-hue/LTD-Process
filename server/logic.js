@@ -17,6 +17,16 @@ import {
 import { decorateFields, evaluateForm } from "./gates.js";
 import { buildPdf } from "./pdf.js";
 import { DEFAULT_TEMPLATE, STAGES } from "./template.js";
+import {
+  CALENDAR_UNAVAILABLE,
+  SLOT_UNAVAILABLE,
+  bookNathanSlot,
+  cancelNathanSlot,
+  formatLocalDatetime,
+  formatPhotoBadge,
+  parsePhotoSlot,
+  sameSlot,
+} from "./nathan-calendar.js";
 
 export function nowIso() {
   return new Date().toISOString();
@@ -1018,6 +1028,60 @@ export async function updateDeal(dealId, patch, actor) {
   return await presentDeal(dealId);
 }
 
+function calendarUnavailableError() {
+  return httpError(503, CALENDAR_UNAVAILABLE, {
+    payload: { ok: false, error: "calendar_unavailable", message: CALENDAR_UNAVAILABLE },
+  });
+}
+
+function slotUnavailableError(message = SLOT_UNAVAILABLE) {
+  return httpError(409, message, {
+    payload: { error: "slot_unavailable", message },
+  });
+}
+
+async function applyPhotoSchedule(deal, previous, gateState) {
+  if (gateState.answer === "no") {
+    if (deal.photo_calendar_event_id) {
+      await cancelNathanSlot(deal.photo_calendar_event_id);
+      await run(
+        "UPDATE deals SET photo_calendar_event_id = NULL, photo_slot_start_iso = NULL, updated_at = ? WHERE id = ?",
+        [nowIso(), deal.id],
+      );
+    }
+    return gateState;
+  }
+  if (gateState.answer !== "yes") return gateState;
+  const startIso = parsePhotoSlot(gateState.photoSlotStartIso || gateState.photo_slot_start_iso || gateState.datetime);
+  if (!startIso) return gateState;
+  const bookedIso = deal.photo_slot_start_iso || previous.photoSlotStartIso || previous.photo_slot_start_iso || "";
+  if (deal.photo_calendar_event_id && sameSlot(bookedIso, startIso)) {
+    gateState.datetime = formatLocalDatetime(startIso);
+    gateState.photoSlotStartIso = startIso;
+    return gateState;
+  }
+  const endIso = new Date(Date.parse(startIso) + 60 * 60 * 1000).toISOString();
+  const booked = await bookNathanSlot({
+    startIso,
+    endIso,
+    address: deal.street || "",
+    repName: deal.hbs_name || "",
+    repEmail: deal.acquisitions_rep_email || "",
+    notes: deal.additional_notes || "",
+    existingEventId: deal.photo_calendar_event_id || "",
+  });
+  if (!booked.ok && booked.error === "slot_unavailable") throw slotUnavailableError(booked.message);
+  if (!booked.ok || !booked.eventId) throw calendarUnavailableError();
+  const savedStart = parsePhotoSlot(booked.start) || startIso;
+  await run(
+    "UPDATE deals SET photo_calendar_event_id = ?, photo_slot_start_iso = ?, updated_at = ? WHERE id = ?",
+    [String(booked.eventId), savedStart, nowIso(), deal.id],
+  );
+  gateState.datetime = formatLocalDatetime(savedStart);
+  gateState.photoSlotStartIso = savedStart;
+  return gateState;
+}
+
 export async function submitTask(dealId, taskId, actor, values, uploads) {
   let deal = await loadDeal(dealId);
   let tasks = annotate(await loadTasks(dealId), deal);
@@ -1034,8 +1098,12 @@ export async function submitTask(dealId, taskId, actor, values, uploads) {
     });
     filed.push(saved.display_name);
   }
-  const gateState = { ...parseJson(task.gate_json, {}), ...values };
+  let gateState = { ...parseJson(task.gate_json, {}), ...values };
   if (values.checks && typeof values.checks === "object") gateState.checks = values.checks;
+  if (task.template_key === "acq.photos") {
+    gateState = await applyPhotoSchedule(deal, parseJson(task.gate_json, {}), gateState);
+    deal = await loadDeal(dealId);
+  }
   await run("UPDATE tasks SET gate_json = ? WHERE id = ?", [JSON.stringify(gateState), task.id]);
   deal = await loadDeal(dealId);
   const freshTask = { ...task, gate_json: JSON.stringify(gateState) };
@@ -1263,7 +1331,12 @@ export async function acqView(dealId, scopeToken = "") {
       title: task.title,
       instructions: task.instructions,
       done: key === "acq.arv" ? !!link : isDone(task),
-      values: { answer: values.answer || "", datetime: values.datetime || "", asked: values.asked || "" },
+      values: {
+        answer: values.answer || "",
+        datetime: values.datetime || "",
+        asked: values.asked || "",
+        photoSlotStartIso: key === "acq.photos" ? (deal.photo_slot_start_iso || values.photoSlotStartIso || "") : "",
+      },
       file: file ? { id: file.public_id, name: file.display_name, url: fileUrl(file.public_id) } : null,
       url: key === "acq.arv" ? readHttpUrl(deal.arv_sheet_url) : key === "acq.photos" ? readHttpUrl(deal.photos_url) : "",
     };
@@ -1296,6 +1369,9 @@ export async function acqView(dealId, scopeToken = "") {
     signedContract: signed?.public_id ? { id: signed.public_id, name: signed.display_name, url: fileUrl(signed.public_id) } : null,
     arvSheetUrl: readHttpUrl(deal.arv_sheet_url),
     photosUrl: readHttpUrl(deal.photos_url),
+    photoCalendarEventId: deal.photo_calendar_event_id || "",
+    photoSlotStartIso: deal.photo_slot_start_iso || "",
+    photoSlotLabel: formatPhotoBadge(deal.photo_slot_start_iso),
     complete,
     total: steps.length || 3,
     ready: complete === 3 && !sent,

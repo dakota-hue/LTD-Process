@@ -21,9 +21,11 @@ import {
   requestAuthLink,
   requireFileBudget,
   requireIntakeKey,
+  requireLoginStatusBudget,
   requireRepBudget,
   requireZipBudget,
   startAccountSession,
+  publicTaskLoginStatus,
   taskLoginStatus,
 } from "./access.js";
 import { CATEGORIES, PROFILE_FIELDS, SECTIONS } from "./fields.js";
@@ -65,6 +67,7 @@ import {
 } from "./logic.js";
 import { seed } from "./seed.js";
 import { STAGES } from "./template.js";
+import { CALENDAR_UNAVAILABLE, nathanAvailability } from "./nathan-calendar.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const upload = multer({
@@ -214,6 +217,24 @@ export async function buildApp() {
     });
   }));
 
+  app.get("/api/nathan-availability", asyncRoute(async (req, res) => {
+    const dealId = Number(req.query.dealId);
+    if (!dealId) throw httpError(400, "Choose a deal to load Nathan's schedule.");
+    await requireDealAccess(req.actor, dealId);
+    const deal = await one("SELECT photo_calendar_event_id FROM deals WHERE id = ?", [dealId]);
+    const days = Math.min(14, Math.max(1, Number(req.query.days) || 14));
+    try {
+      res.json(await nathanAvailability({
+        excludeEventId: deal?.photo_calendar_event_id || "",
+        days,
+      }));
+    } catch {
+      throw httpError(503, CALENDAR_UNAVAILABLE, {
+        payload: { ok: false, error: "calendar_unavailable", message: CALENDAR_UNAVAILABLE },
+      });
+    }
+  }));
+
   app.get("/api/deals", asyncRoute(async (req, res) => res.json({ deals: await acqBoard(req.actor), reps: await listReps() })));
   app.get("/api/deals/:id", asyncRoute(async (req, res) => {
     await requireDealAccess(req.actor, Number(req.params.id));
@@ -273,7 +294,8 @@ export async function buildApp() {
   }));
   for (const prefix of ["/api/task", "/api/checklist"]) {
     app.get(`${prefix}/:token/login`, asyncRoute(async (req, res) => {
-      res.json(await taskLoginStatus(req.params.token));
+      await requireLoginStatusBudget(req);
+      res.json(publicTaskLoginStatus(await taskLoginStatus(req.params.token)));
     }));
     app.post(`${prefix}/:token/setup`, asyncRoute(async (req, res) => {
       const account = await completeTaskSetup(req, res, req.params.token);
@@ -633,8 +655,10 @@ export async function buildApp() {
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
     const status = error.status || 500;
-    if (status >= 500) console.error(error);
-    res.status(status).json({ error: error.message || "Something went wrong.", missing: error.missing || undefined });
+    if (status >= 500 && error.payload?.error !== "calendar_unavailable") console.error(error);
+    const body = { error: error.message || "Something went wrong.", missing: error.missing || undefined };
+    if (error.payload && typeof error.payload === "object") Object.assign(body, error.payload);
+    res.status(status).json(body);
   });
 
   return app;

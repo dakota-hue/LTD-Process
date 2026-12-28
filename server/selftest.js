@@ -93,6 +93,7 @@ function mockPublicLink(url) {
   if (target.includes("private-access")) {
     return new Response("<html><body>You need access. Request access to this file.</body></html>", { status: 200, headers: { "content-type": "text/html" } });
   }
+  if (target.includes("nathan-calendar-bridge.test")) return null;
   if (/^https?:\/\//i.test(target) && !target.startsWith(base) && !target.startsWith("https://api.resend.com")) {
     return new Response("<html><body>Public ARV spreadsheet content</body></html>", { status: 200, headers: { "content-type": "text/html" } });
   }
@@ -862,9 +863,163 @@ assert(!appSource.includes("Create manager account") && !appSource.includes("set
 assert(appSource.includes("Create your LTD Process login") && appSource.includes("First time here? Set up your login") && appSource.includes("Forgot Password"), "the desk offers first-time setup and password reset");
 assert(appSource.includes("Sent to TC Docs") && appSource.includes("sent-deal") && appSource.includes("collapsed"), "pushed deals move into a collapsed Sent to TC Docs tab");
 assert(appSource.includes("Additional Notes") && appSource.includes("arv-warning"), "the checklist shows additional notes and an ARV share warning");
+assert(appSource.includes("Pick an available day") && appSource.includes("Change time") && appSource.includes("Refresh schedule"), "the photos step uses Nathan's live schedule picker");
+assert(appSource.includes("deals.map((deal) => dealCard(deal))"), "the acquisitions board renders each deal card with its address header");
+assert(!appSource.includes('step.key === "acq.photos" ? "Photos Scheduled?"') || appSource.includes("photoScheduleBlock"), "photos Yes no longer depends on the old datetime-local field");
 assert(appSource.includes("function activeDeals()") && appSource.includes("!deal.sent"), "the active acquisitions list hides deals already sent to TC");
 assert(appSource.includes("location.assign(\"/\")") || appSource.includes('location.assign("/#/")'), "pushing from a task link returns the rep to the main screen");
 assert(appSource.includes("await render()") && appSource.includes("location.pathname"), "sign-in returns to the checklist path the rep opened");
+
+const {
+  openDaysFromBusy,
+  candidateSlots,
+  zonedWallTimeToUtc,
+} = await import("./nathan-calendar.js");
+const fixedNow = new Date("2026-12-28T15:00:00.000Z"); // 10:00 AM ET
+const busyMorning = [{
+  start: zonedWallTimeToUtc(2026, 12, 28, 11, 0).toISOString(),
+  end: zonedWallTimeToUtc(2026, 12, 28, 12, 0).toISOString(),
+}];
+const openDays = openDaysFromBusy(busyMorning, fixedNow, 14);
+const todayOpen = openDays.find((day) => day.date === "2026-12-28");
+const todayLabels = (todayOpen?.slots || []).map((slot) => slot.label);
+assert(openDays.every((day) => day.slots.length > 0), "availability returns only days with at least one open slot");
+assert(!todayLabels.includes("8:00 AM") && !todayLabels.includes("10:00 AM"), "availability skips times earlier than 30 minutes from now");
+assert(!todayLabels.includes("10:30 AM") && !todayLabels.includes("11:00 AM") && !todayLabels.includes("11:30 AM"), "a busy block removes every overlapping 60-minute start");
+assert(todayLabels.includes("12:00 PM") && todayLabels.includes("5:00 PM") && !todayLabels.includes("5:30 PM") && !todayLabels.includes("7:30 AM"), "open starts stay inside 8:00 AM–6:00 PM ET and finish by 6:00 PM");
+assert(candidateSlots(fixedNow, 14).every((slot) => Date.parse(slot.endIso) - Date.parse(slot.startIso) === 60 * 60 * 1000), "each candidate shoot lasts 60 minutes");
+
+const missingCalDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "18 Calendar Ave", hbsName: "Andrew", purchasePrice: "40000", dateUc: "2026-12-17" }),
+});
+const missingCalBody = await missingCalDeal.json();
+const missingAvail = await fetch(`${base}/api/nathan-availability?days=14&dealId=${missingCalBody.id}`);
+const missingAvailBody = await missingAvail.json();
+assert(missingAvail.status >= 400 && missingAvailBody.ok === false && missingAvailBody.error === "calendar_unavailable", "missing bridge config returns calendar_unavailable");
+
+process.env.NATHAN_CALENDAR_BRIDGE_URL = "https://nathan-calendar-bridge.test/exec";
+process.env.NATHAN_CALENDAR_BRIDGE_SECRET = "test-bridge-secret";
+const calendarFetch = globalThis.fetch;
+let lastBusyUrl = "";
+let bookCalls = [];
+let cancelCalls = [];
+let nextBook = { ok: true, eventId: "evt-photo-1", start: "", end: "", invited: ["nathan@example.com"] };
+globalThis.fetch = async (url, options = {}) => {
+  const target = String(url);
+  if (target.startsWith("https://nathan-calendar-bridge.test/exec")) {
+    if ((options.method || "GET") === "GET") {
+      lastBusyUrl = target;
+      assert(options.redirect === "follow", "busy lookup follows Apps Script redirects");
+      const parsed = new URL(target);
+      const exclude = parsed.searchParams.get("excludeEventId") || "";
+      const busy = exclude === "evt-photo-1" ? [] : busyMorning;
+      return new Response(JSON.stringify({
+        ok: true,
+        timezone: "America/Indiana/Indianapolis",
+        usedFreeBusy: true,
+        busy,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    const payload = JSON.parse(options.body || "{}");
+    assert(options.redirect === "follow", "calendar writes follow Apps Script redirects");
+    assert(String(options.headers?.["Content-Type"] || options.headers?.get?.("Content-Type") || "").includes("text/plain"), "calendar writes use text/plain JSON");
+    if (payload.action === "book") {
+      bookCalls.push(payload);
+      if (nextBook.ok === false) {
+        return new Response(JSON.stringify(nextBook), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({
+        ...nextBook,
+        start: payload.startIso,
+        end: payload.endIso,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (payload.action === "cancel") {
+      cancelCalls.push(payload);
+      return new Response(JSON.stringify({ ok: true, canceled: true }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+  }
+  return calendarFetch(url, options);
+};
+
+const liveAvail = await fetch(`${base}/api/nathan-availability?days=14&dealId=${missingCalBody.id}`);
+const liveAvailBody = await liveAvail.json();
+assert(liveAvail.ok && liveAvailBody.ok === true && liveAvailBody.timezone === "America/Indiana/Indianapolis", "availability loads Nathan's live schedule");
+assert((liveAvailBody.days || []).every((day) => day.slots.length > 0), "the live availability payload hides days with no open times");
+assert(lastBusyUrl.includes("action=busy") && lastBusyUrl.includes("secret="), "busy lookup calls the configured bridge URL");
+const andrewOtherAvail = await asUser(andrewCookie, `/api/nathan-availability?days=14&dealId=${kaneDealBody.id}`);
+assert(andrewOtherAvail.status === 403, "a rep cannot load Nathan's schedule for another rep's deal");
+
+const firstSlot = liveAvailBody.days[0].slots[0];
+const photoStep = missingCalBody.steps.find((step) => step.key === "acq.photos");
+const bookedPhoto = await fetch(`${base}/api/deals/${missingCalBody.id}/tasks/${photoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "yes", photoSlotStartIso: firstSlot.startIso, datetime: firstSlot.startIso }),
+});
+const bookedPhotoBody = await bookedPhoto.json();
+assert(bookedPhoto.ok && bookedPhotoBody.deal.photoCalendarEventId === "evt-photo-1" && bookedPhotoBody.deal.photoSlotStartIso === firstSlot.startIso, "booking success persists the event id and slot");
+assert(bookedPhotoBody.deal.steps.find((step) => step.key === "acq.photos").values.datetime, "booking stores the checklist photos date and time");
+assert(bookCalls.length === 1 && bookCalls[0].address === "18 Calendar Ave" && bookCalls[0].repName === "Andrew", "the first photos Yes books a 60-minute shoot");
+
+const excludeAvail = await fetch(`${base}/api/nathan-availability?days=14&dealId=${missingCalBody.id}`);
+assert(excludeAvail.ok && lastBusyUrl.includes("excludeEventId=evt-photo-1"), "excludeEventId is passed when the deal already has an event");
+
+const booksBeforeNotes = bookCalls.length;
+await fetch(`${base}/api/deals/${missingCalBody.id}/notes`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ additionalNotes: "Use the side door." }),
+});
+await fetch(`${base}/api/deals/${missingCalBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/calendar-arv" }),
+});
+assert(bookCalls.length === booksBeforeNotes, "editing notes or ARV without changing the photo time does not re-book");
+
+const sameTime = await fetch(`${base}/api/deals/${missingCalBody.id}/tasks/${photoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "yes", photoSlotStartIso: firstSlot.startIso, datetime: firstSlot.startIso }),
+});
+assert(sameTime.ok && bookCalls.length === booksBeforeNotes, "saving the same booked photo time does not send another invite");
+
+nextBook = { ok: false, error: "slot_unavailable", message: "That time is no longer open on Nathan's schedule. Please pick another open time." };
+const secondSlot = liveAvailBody.days[0].slots[1] || liveAvailBody.days[1].slots[0];
+const conflict = await fetch(`${base}/api/deals/${missingCalBody.id}/tasks/${photoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "yes", photoSlotStartIso: secondSlot.startIso, datetime: secondSlot.startIso }),
+});
+const conflictBody = await conflict.json();
+const afterConflict = await fetch(`${base}/api/deals/${missingCalBody.id}`).then((res) => res.json());
+assert(conflict.status === 409 && conflictBody.error === "slot_unavailable", "a taken slot returns 409 slot_unavailable");
+assert(afterConflict.photoSlotStartIso === firstSlot.startIso && afterConflict.photoCalendarEventId === "evt-photo-1", "slot_unavailable does not save the conflicting time");
+
+nextBook = { ok: true, eventId: "evt-photo-2", invited: ["nathan@example.com"] };
+const checklistBook = await fetch(`${base}/api/checklist/${missingCalBody.repToken}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ step: "acq.photos", answer: "yes", photoSlotStartIso: secondSlot.startIso, datetime: secondSlot.startIso }),
+});
+const checklistBookBody = await checklistBook.json();
+assert(checklistBook.ok && checklistBookBody.deal.photoCalendarEventId === "evt-photo-2" && checklistBookBody.deal.photoSlotStartIso === secondSlot.startIso, "checklist submit books the same way as the deal photo step");
+
+const cancelPhoto = await fetch(`${base}/api/deals/${missingCalBody.id}/tasks/${photoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "no", asked: "yes" }),
+});
+const cancelPhotoBody = await cancelPhoto.json();
+assert(cancelPhoto.ok && cancelCalls.some((call) => call.eventId === "evt-photo-2"), "switching Photos to No cancels the calendar event");
+assert(!cancelPhotoBody.deal.photoCalendarEventId && !cancelPhotoBody.deal.photoSlotStartIso, "switching Photos to No clears the stored event id and slot");
+
+globalThis.fetch = calendarFetch;
+delete process.env.NATHAN_CALENDAR_BRIDGE_URL;
+delete process.env.NATHAN_CALENDAR_BRIDGE_SECRET;
 
 server.close();
 if (failed) {
