@@ -1,7 +1,9 @@
 import { asBuffer, one } from "./db.js";
-import { acqView, httpError, readHttpUrl } from "./logic.js";
+import { acqView, readHttpUrl } from "./logic.js";
 
 const APP_URL = "https://ltd-process.apps.grok.bot";
+const DOMAIN_CACHE_MS = 10 * 60 * 1000;
+let domainCache = { at: 0, domains: null };
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
@@ -118,13 +120,61 @@ function resendFailureReason(status, detail) {
     : `Resend rejected the handoff email (${status}).`;
 }
 
+function resendHeaders() {
+  return {
+    Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
+    "Content-Type": "application/json",
+  };
+}
+
+function pickVerifiedDomain(domains) {
+  const verified = (domains || [])
+    .filter((item) => item?.status === "verified" && String(item.name || "").trim())
+    .map((item) => String(item.name).trim().toLowerCase());
+  return verified.find((name) => name === "selltoltd.com") || verified[0] || "";
+}
+
+async function verifiedSendingDomain() {
+  const now = Date.now();
+  if (domainCache.domains && now - domainCache.at < DOMAIN_CACHE_MS) {
+    return pickVerifiedDomain(domainCache.domains);
+  }
+  const response = await fetch("https://api.resend.com/domains", {
+    headers: resendHeaders(),
+  });
+  const detail = await response.text();
+  if (!response.ok) {
+    console.error("Resend domain lookup failed", response.status, detail);
+    domainCache = { at: now, domains: [] };
+    return "";
+  }
+  let domains = [];
+  try {
+    const parsed = JSON.parse(detail);
+    domains = Array.isArray(parsed?.data) ? parsed.data : Array.isArray(parsed) ? parsed : [];
+  } catch {
+    console.error("Resend domain lookup returned unreadable JSON", detail);
+  }
+  domainCache = { at: now, domains };
+  return pickVerifiedDomain(domains);
+}
+
+export function resetHandoffDomainCache() {
+  domainCache = { at: 0, domains: null };
+}
+
+export async function handoffFromAddress() {
+  const explicit = process.env.TC_HANDOFF_FROM?.trim() || "";
+  if (explicit) return explicit;
+  const domain = await verifiedSendingDomain();
+  if (domain) return `LTD Process <deals@${domain}>`;
+  return "LTD Process <onboarding@resend.dev>";
+}
+
 async function sendWithResend({ to, from, subject, text, html, attachment }) {
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
-      "Content-Type": "application/json",
-    },
+    headers: resendHeaders(),
     body: JSON.stringify({
       from,
       to: [to],
@@ -136,6 +186,7 @@ async function sendWithResend({ to, from, subject, text, html, attachment }) {
   });
   if (!response.ok) {
     const detail = await response.text();
+    console.error("Resend rejected the handoff email", response.status, detail);
     const error = new Error(resendFailureReason(response.status, detail));
     error.status = response.status;
     throw error;
@@ -172,10 +223,10 @@ export async function sendHandoffEmail(dealId) {
   if (!resendKey && !smtpHost) {
     return { sent: false, reason: "Add a Resend API key before the handoff email can be sent." };
   }
-  const from = resendKey
-    ? (process.env.RESEND_FROM_EMAIL?.trim() || process.env.TC_HANDOFF_FROM?.trim() || "LTD Process <onboarding@resend.dev>")
-    : (process.env.SMTP_FROM?.trim() || process.env.SMTP_USER || "LTD Process <onboarding@resend.dev>");
   try {
+    const from = resendKey
+      ? await handoffFromAddress()
+      : (process.env.SMTP_FROM?.trim() || process.env.TC_HANDOFF_FROM?.trim() || process.env.SMTP_USER || "LTD Process <onboarding@resend.dev>");
     if (resendKey) await sendWithResend({ to, from, ...message, attachment });
     else await sendWithSmtp({ to, from, ...message, attachment });
     return { sent: true, to };
@@ -187,10 +238,4 @@ export async function sendHandoffEmail(dealId) {
       reason: reason || "The deal was pushed to TC, but the handoff email could not be sent.",
     };
   }
-}
-
-export async function resendHandoffEmail(dealId) {
-  const deal = await acqView(dealId);
-  if (!deal.sent) throw httpError(409, "Push this deal to TC before resending the handoff email.");
-  return sendHandoffEmail(dealId);
 }
