@@ -42,6 +42,7 @@ import {
   listReps,
   setAcqRep,
   saveDealLinks,
+  saveAdditionalNotes,
   ensureTemplate,
   externalWritesEnabled,
   httpError,
@@ -256,6 +257,12 @@ export async function buildApp() {
     broadcast();
     res.json(deal);
   }));
+  app.post("/api/deals/:id/notes", asyncRoute(async (req, res) => {
+    await requireDealAccess(req.actor, Number(req.params.id));
+    const deal = await saveAdditionalNotes(Number(req.params.id), req.body?.additionalNotes ?? req.body?.notes);
+    broadcast();
+    res.json(deal);
+  }));
   app.post("/api/deals/:id/sent", asyncRoute(async (req, res) => {
     await requireDealAccess(req.actor, Number(req.params.id));
     const deal = req.body?.undo
@@ -283,6 +290,14 @@ export async function buildApp() {
       const deal = await dealByRepToken(req.params.token);
       await requireDealAccess(req.actor, deal.id);
       await saveDealLinks(deal.id, req.body || {}, null);
+      broadcast();
+      res.json(await acqView(deal.id, req.params.token));
+    }));
+    app.post(`${prefix}/:token/notes`, asyncRoute(async (req, res) => {
+      await requireRepBudget(req);
+      const deal = await dealByRepToken(req.params.token);
+      await requireDealAccess(req.actor, deal.id);
+      await saveAdditionalNotes(deal.id, req.body?.additionalNotes ?? req.body?.notes);
       broadcast();
       res.json(await acqView(deal.id, req.params.token));
     }));

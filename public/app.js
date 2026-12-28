@@ -1,5 +1,5 @@
 const app = document.querySelector("#app");
-const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false };
+const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null };
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const money = (value) => (value === null || value === undefined || value === "" ? "" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(value)));
@@ -141,6 +141,7 @@ function shell(body, share = false, signedIn = true) {
     const input = document.querySelector(`[data-link="${button.dataset.saveLink}"][data-deal="${button.dataset.deal}"]`);
     if (input) saveLinkField(input);
   }));
+  document.querySelectorAll("[data-save-notes]").forEach((button) => button.addEventListener("click", () => saveNotes(button.dataset.saveNotes, button.dataset.share === "1")));
   document.querySelectorAll("[data-edit-link]").forEach((button) => button.addEventListener("click", () => {
     state.editing = { ...(state.editing || {}), [`${button.dataset.deal}:${button.dataset.editLink}`]: true };
     state.highlight = Number(button.dataset.deal);
@@ -199,6 +200,7 @@ function dealCard(deal, share = false, nested = false) {
         ${detail("Signed", prettyDate(deal.date))}
       </dl>
       ${secondary.trim() ? `<details class="more"><summary>All contract details</summary><dl class="details">${secondary}</dl></details>` : ""}
+      ${deal.sent && deal.additionalNotes ? `<div class="notes-read"><strong>Additional Notes</strong><p>${esc(deal.additionalNotes)}</p></div>` : ""}
       ${share || state.me?.role !== "manager" ? "" : `<label class="rep-pick">Acquisitions rep
         <select data-set-rep="${deal.id}">
           ${reps.map((rep) => `<option ${rep === deal.rep ? "selected" : ""}>${esc(rep)}</option>`).join("")}
@@ -210,6 +212,7 @@ function dealCard(deal, share = false, nested = false) {
         <button class="linkish" type="button" data-copy="${esc(deal.repToken)}">Copy Rep Link</button>
       </div>
       <div class="steps">${deal.steps.map((step, index) => stepCard(deal, step, index, share)).join("")}</div>
+      ${notesField(deal, share)}
       ${deal.sent ? "" : `<button class="primary push ${deal.ready ? "ready" : ""}" type="button" data-send="${deal.id}" data-share="${share ? "1" : ""}" ${deal.ready ? "" : "disabled"}>${deal.ready ? "Push to TC" : `${deal.complete} of 3 complete`}</button>`}
     </article>
   `;
@@ -310,6 +313,7 @@ function stepCard(deal, step, index, share) {
         <h2><span><i class="num">${index + 1}</i>ARV Sheet</span>${step.done ? `<span class="check">Complete</span>` : ""}</h2>
         <p class="sub">Paste the link to the filled-out ARV sheet.</p>
         ${linkField(deal, "arv", deal.arvSheetUrl || step.url, "Paste ARV sheet link (https://...)", "Open ARV Sheet", share)}
+        ${state.arvWarning?.dealId === deal.id ? `<p class="warn" id="arv-warning">${esc(state.arvWarning.message)}</p>` : ""}
       </section>
     `;
   }
@@ -341,6 +345,18 @@ function safeLink(value) {
   } catch {
     return "";
   }
+}
+
+function notesField(deal, share) {
+  if (deal.sent) return "";
+  return `
+    <section class="step">
+      <h2>Additional Notes</h2>
+      <p class="sub">Optional. Add anything TC should know about the property, seller, access, or deal.</p>
+      <textarea data-notes="${deal.id}" rows="4" maxlength="4000" placeholder="Optional notes for TC">${esc(deal.additionalNotes || "")}</textarea>
+      <button class="ghost save-link" type="button" data-save-notes="${deal.id}" data-share="${share ? "1" : ""}">Save notes</button>
+    </section>
+  `;
 }
 
 function linkField(deal, field, saved, placeholder, openLabel, share) {
@@ -693,11 +709,39 @@ async function saveLinkField(input) {
     });
     state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
     if (state.editing) delete state.editing[`${data.id}:${field}`];
+    if (field === "arv") state.arvWarning = null;
     state.highlight = data.id;
     toast(value ? "Link saved" : "Link cleared");
     renderBoard();
   } catch (error) {
     input.dataset.saving = "";
+    if (field === "arv") {
+      const typed = value;
+      const dealId = input.dataset.deal;
+      state.arvWarning = { dealId: Number(dealId), message: error.message };
+      renderBoard();
+      const again = document.querySelector(`[data-link="arv"][data-deal="${dealId}"]`);
+      if (again) again.value = typed;
+    }
+    toast(error.message);
+  }
+}
+
+async function saveNotes(dealId, share) {
+  const input = document.querySelector(`[data-notes="${dealId}"]`);
+  if (!input) return;
+  const url = share ? `/api/checklist/${state.route.token}/notes` : `/api/deals/${dealId}/notes`;
+  try {
+    const { data } = await api(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ additionalNotes: input.value }),
+    });
+    state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
+    if (!state.deals.some((deal) => deal.id === data.id)) state.deals.unshift(data);
+    toast(data.additionalNotes ? "Notes saved" : "Notes cleared");
+    renderBoard();
+  } catch (error) {
     toast(error.message);
   }
 }

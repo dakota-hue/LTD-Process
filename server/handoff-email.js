@@ -61,6 +61,7 @@ function rows(deal) {
     ["Due diligence", deal.dueDiligence],
     ["Occupancy", deal.occupancy],
     ["Additional terms", deal.additionalTerms],
+    ["Additional Notes", deal.additionalNotes],
     ["ARV sheet", readHttpUrl(deal.arvSheetUrl)],
     ["Photos", stepLine(photos, "")],
     ["Photos link", readHttpUrl(deal.photosUrl)],

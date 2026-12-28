@@ -79,7 +79,28 @@ const cookie = cookies.map((item) => item.split(";")[0]).join("; ");
 assert(login.ok && cookie.includes("ltd_session="), "login sets a session cookie");
 assert(/HttpOnly/i.test(cookies.join(" ")) && /SameSite=Lax/i.test(cookies.join(" ")), "session cookie is HttpOnly and SameSite=Lax");
 const nativeFetch = globalThis.fetch;
+function mockPublicLink(url) {
+  const target = String(url);
+  if (target.includes("private-login")) {
+    return new Response(null, { status: 302, headers: { Location: "https://accounts.google.com/ServiceLogin?continue=" + encodeURIComponent(target) } });
+  }
+  if (target.includes("accounts.google.com") || target.includes("ServiceLogin")) {
+    return new Response("<html>Sign in to continue</html>", { status: 200, headers: { "content-type": "text/html" } });
+  }
+  if (target.includes("private-403")) {
+    return new Response("Forbidden", { status: 403, headers: { "content-type": "text/plain" } });
+  }
+  if (target.includes("private-access")) {
+    return new Response("<html><body>You need access. Request access to this file.</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+  }
+  if (/^https?:\/\//i.test(target) && !target.startsWith(base) && !target.startsWith("https://api.resend.com")) {
+    return new Response("<html><body>Public ARV spreadsheet content</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+  }
+  return null;
+}
 globalThis.fetch = (url, options = {}) => {
+  const mocked = mockPublicLink(url);
+  if (mocked) return Promise.resolve(mocked);
   if (cookie && String(url).startsWith(base)) {
     const headers = new Headers(options.headers || {});
     if (!headers.has("cookie")) headers.set("cookie", cookie);
@@ -167,6 +188,15 @@ const formatted = formatHandoffEmail({
 assert(formatted.subject === "TC Handoff: 419 W Pontiac St (Andrew)", "handoff subject names the property and rep");
 assert(formatted.text.includes("ARV sheet: https://docs.google.com/spreadsheets/d/pontiac-arv") && formatted.text.includes("Did you ask? Yes") && formatted.html.includes("Open this deal in LTD Process"), "handoff email includes the checklist and desk link");
 assert(!formatted.text.includes("Seller email:"), "blank handoff fields are omitted");
+assert(!formatted.text.includes("Additional Notes:"), "blank additional notes stay out of the handoff email");
+const notedMail = formatHandoffEmail({
+  address: "419 W Pontiac St",
+  rep: "Andrew",
+  additionalNotes: "Lockbox is on the side gate.",
+  arvSheetUrl: "https://docs.google.com/spreadsheets/d/pontiac-arv",
+  steps: [],
+});
+assert(notedMail.text.includes("Additional Notes: Lockbox is on the side gate.") && notedMail.html.includes("Lockbox is on the side gate."), "filled additional notes appear in the handoff email");
 const mocked = await fetch(`${base}/api/deals`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -292,6 +322,50 @@ const badArv = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
   body: JSON.stringify({ arvSheetUrl: "javascript:alert(1)" }),
 });
 assert(badArv.status === 400, "javascript ARV links are rejected");
+const privateLogin = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/private-login" }),
+});
+const privateLoginBody = await privateLogin.json();
+const afterPrivateLogin = await fetch(`${base}/api/deals/${createdBody.id}`).then((res) => res.json());
+assert(privateLogin.status === 400 && /Anyone with the link/.test(privateLoginBody.error || ""), "an ARV link that redirects to Google sign-in is rejected");
+assert(afterPrivateLogin.arvSheetUrl === "https://docs.google.com/spreadsheets/d/pontiac-arv", "a rejected private ARV link is not saved");
+const private403 = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/private-403" }),
+});
+assert(private403.status === 400, "an ARV link that returns 403 is rejected");
+const privateAccess = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/private-access" }),
+});
+const afterPrivateAccess = await fetch(`${base}/api/deals/${createdBody.id}`).then((res) => res.json());
+assert(privateAccess.status === 400 && afterPrivateAccess.arvSheetUrl === "https://docs.google.com/spreadsheets/d/pontiac-arv", "an ARV page that says You need access is not saved");
+const localArv = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "http://127.0.0.1/secret" }),
+});
+const lanArv = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "http://192.168.1.20/sheet" }),
+});
+const localhostArv = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "http://localhost/sheet" }),
+});
+assert(localArv.status === 400 && lanArv.status === 400 && localhostArv.status === 400, "localhost and private IP ARV links are rejected");
+const publicAgain = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/pontiac-arv" }),
+});
+assert(publicAgain.ok && (await publicAgain.json()).arvSheetUrl === "https://docs.google.com/spreadsheets/d/pontiac-arv", "a public ARV link still saves");
 
 const intakeClosed = await nativeFetch(`${base}/api/intake/signed-contract`, {
   method: "POST",
@@ -737,6 +811,47 @@ assert(expiredClaim.status === 404, "an expired setup token is rejected");
 const setupPage = await nativeFetch(`${base}/setup/${setupMail[0].token}`);
 assert(setupPage.ok && (await setupPage.text()).includes("LTD Process"), "the emailed setup page is the app shell");
 
+const notesDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "44 Notes Ave", hbsName: "Andrew", purchasePrice: "39000", dateUc: "2026-12-17" }),
+});
+const notesDealBody = await notesDeal.json();
+const blankNotes = await fetch(`${base}/api/deals/${notesDealBody.id}/notes`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ additionalNotes: "   " }),
+});
+assert(blankNotes.ok && !(await blankNotes.json()).additionalNotes, "blank additional notes can be saved");
+await fetch(`${base}/api/deals/${notesDealBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/notes-arv" }),
+});
+await fetch(`${base}/api/deals/${notesDealBody.id}/tasks/${notesDealBody.steps.find((step) => step.key === "acq.photos").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "no", asked: "yes" }),
+});
+await fetch(`${base}/api/deals/${notesDealBody.id}/tasks/${notesDealBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "yes", datetime: "2026-12-20T15:30" }),
+});
+const blankPush = await fetch(`${base}/api/deals/${notesDealBody.id}/sent`, { method: "POST" });
+assert(blankPush.ok && (await blankPush.json()).sent, "blank additional notes do not block Push to TC");
+const filledNotes = await fetch(`${base}/api/deals/${notesDealBody.id}/notes`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ additionalNotes: "Seller will leave the garage remote." }),
+});
+const filledNotesBody = await filledNotes.json();
+assert(filledNotes.ok && filledNotesBody.additionalNotes === "Seller will leave the garage remote.", "additional notes persist on the deal");
+const sentNotesBoard = await fetch(`${base}/api/deals`).then((res) => res.json());
+assert(sentNotesBoard.deals.find((deal) => deal.id === notesDealBody.id)?.additionalNotes === "Seller will leave the garage remote.", "saved notes stay available for Sent to TC Docs");
+const notesMail = formatHandoffEmail(filledNotesBody);
+assert(notesMail.text.includes("Additional Notes: Seller will leave the garage remote."), "the TC handoff email includes saved additional notes");
+
 const page = await fetch(`${base}/task/${createdBody.repToken}`);
 assert(page.ok && (await page.text()).includes("LTD Process"), "rep link page is the app shell");
 const appSource = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
@@ -746,6 +861,7 @@ assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resen
 assert(!appSource.includes("Create manager account") && !appSource.includes("setupCode"), "the desk shows only the normal sign-in page");
 assert(appSource.includes("Create your LTD Process login") && appSource.includes("First time here? Set up your login") && appSource.includes("Forgot Password"), "the desk offers first-time setup and password reset");
 assert(appSource.includes("Sent to TC Docs") && appSource.includes("sent-deal") && appSource.includes("collapsed"), "pushed deals move into a collapsed Sent to TC Docs tab");
+assert(appSource.includes("Additional Notes") && appSource.includes("arv-warning"), "the checklist shows additional notes and an ARV share warning");
 assert(appSource.includes("function activeDeals()") && appSource.includes("!deal.sent"), "the active acquisitions list hides deals already sent to TC");
 assert(appSource.includes("location.assign(\"/\")") || appSource.includes('location.assign("/#/")'), "pushing from a task link returns the rep to the main screen");
 assert(appSource.includes("await render()") && appSource.includes("location.pathname"), "sign-in returns to the checklist path the rep opened");
