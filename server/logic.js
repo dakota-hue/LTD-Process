@@ -237,6 +237,15 @@ function requireHttpUrl(value, label) {
   return safe;
 }
 
+export function openHouseStepSatisfied(task) {
+  const values = parseJson(task?.gate_json, {});
+  if (String(values.datetime || "").trim()) return true;
+  if (values.asked === "yes" || values.asked === "no") return true;
+  if (values.answer === "yes" && String(values.datetime || "").trim()) return true;
+  if (values.answer === "no" && (values.asked === "yes" || values.asked === "no")) return true;
+  return false;
+}
+
 export function photosStepSatisfied(task, deal = null) {
   const values = parseJson(task?.gate_json, {});
   if (deal?.photo_slot_start_iso || values.photoSlotStartIso) return true;
@@ -260,6 +269,14 @@ export function evaluateTask(task, files, deal = null) {
     return {
       satisfied: false,
       missing: [{ severity: "amber", message: "Pick a scheduled photo date or paste a photos link." }],
+      auto: false,
+    };
+  }
+  if (task.template_key === "acq.openhouse") {
+    if (openHouseStepSatisfied(task)) return { satisfied: true, missing: [], auto: false };
+    return {
+      satisfied: false,
+      missing: [{ severity: "amber", message: "Schedule the open house or record that the seller was asked." }],
       auto: false,
     };
   }
@@ -336,6 +353,8 @@ export async function ensureTemplate() {
   await run("UPDATE tasks SET instructions = ? WHERE template_key = 'acq.arv'", [DEFAULT_TEMPLATE[0].instructions]);
   await run("UPDATE template_tasks SET parallel = 'acq', title = ?, instructions = ?, config = ? WHERE template_key = 'acq.photos'", [DEFAULT_TEMPLATE[1].title, DEFAULT_TEMPLATE[1].instructions, JSON.stringify(DEFAULT_TEMPLATE[1].config || {})]);
   await run("UPDATE tasks SET title = ?, instructions = ?, config = ? WHERE template_key = 'acq.photos'", [DEFAULT_TEMPLATE[1].title, DEFAULT_TEMPLATE[1].instructions, JSON.stringify(DEFAULT_TEMPLATE[1].config || {})]);
+  await run("UPDATE template_tasks SET parallel = 'acq', title = ?, instructions = ?, config = ? WHERE template_key = 'acq.openhouse'", [DEFAULT_TEMPLATE[2].title, DEFAULT_TEMPLATE[2].instructions, JSON.stringify(DEFAULT_TEMPLATE[2].config || {})]);
+  await run("UPDATE tasks SET title = ?, instructions = ?, config = ? WHERE template_key = 'acq.openhouse'", [DEFAULT_TEMPLATE[2].title, DEFAULT_TEMPLATE[2].instructions, JSON.stringify(DEFAULT_TEMPLATE[2].config || {})]);
   await run("UPDATE template_tasks SET parallel = 'acq' WHERE template_key IN ('acq.photos', 'acq.openhouse')");
   await run("UPDATE tasks SET parallel = 'acq' WHERE template_key IN ('acq.arv', 'acq.photos', 'acq.openhouse')");
 }
@@ -1130,12 +1149,22 @@ export async function submitTask(dealId, taskId, actor, values, uploads) {
     gateState = await applyPhotoSchedule(deal, parseJson(task.gate_json, {}), gateState);
     deal = await loadDeal(dealId);
   }
+  if (task.template_key === "acq.openhouse") {
+    if (gateState.clear === true) {
+      gateState.answer = "";
+      gateState.datetime = "";
+      gateState.asked = "";
+      gateState.calendly = "";
+    }
+    delete gateState.clear;
+    if (String(gateState.datetime || "").trim()) gateState.answer = "yes";
+  }
   await run("UPDATE tasks SET gate_json = ? WHERE id = ?", [JSON.stringify(gateState), task.id]);
   deal = await loadDeal(dealId);
   const freshTask = { ...task, gate_json: JSON.stringify(gateState) };
   const evaluation = evaluateTask(freshTask, await loadFiles(dealId), deal);
   if (!evaluation.satisfied) {
-    if (task.template_key === "acq.photos" && isDone(freshTask)) {
+    if ((task.template_key === "acq.photos" || task.template_key === "acq.openhouse") && isDone(freshTask)) {
       await run("UPDATE tasks SET status = 'open', completed_by = NULL, completed_at = NULL WHERE id = ?", [freshTask.id]);
     }
     await recompute(dealId, actor);
@@ -1359,7 +1388,7 @@ export async function acqView(dealId, scopeToken = "") {
       key,
       title: task.title,
       instructions: task.instructions,
-      done: key === "acq.arv" ? !!link : key === "acq.photos" ? (photosStepSatisfied(task, deal) || isDone(task)) : isDone(task),
+      done: key === "acq.arv" ? !!link : key === "acq.photos" ? (photosStepSatisfied(task, deal) || isDone(task)) : key === "acq.openhouse" ? (openHouseStepSatisfied(task) || isDone(task)) : isDone(task),
       values: {
         answer: values.answer || "",
         datetime: values.datetime || "",

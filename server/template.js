@@ -44,8 +44,8 @@ export const DEFAULT_TEMPLATE = [
     stage: "acq",
     phase: "Acquisitions",
     sort: 30,
-    title: "Open House Scheduled?",
-    instructions: "Yes needs a date and time. No asks whether you asked.",
+    title: "Open House",
+    instructions: "Schedule the open house, or record that the seller was asked.",
     gate: "form",
     required: 1,
     optional: 0,
@@ -56,11 +56,7 @@ export const DEFAULT_TEMPLATE = [
     category: "acquisitions",
     docType: "Open House",
     config: {
-      fields: [
-        { key: "answer", type: "yesno", label: "Open house scheduled?" },
-        { key: "datetime", type: "datetime", label: "Date and time", show: { answer: "yes" }, require: { answer: "yes" } },
-        { key: "asked", type: "yesno", label: "Did you ask?", show: { answer: "no" }, require: { answer: "no" } },
-      ],
+      fields: [],
     },
   },
 ];

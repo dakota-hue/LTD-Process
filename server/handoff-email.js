@@ -42,6 +42,14 @@ function stepLine(step, kind) {
     }
     return "";
   }
+  if (kind === "openhouse") {
+    if (step.values?.datetime) return when(step.values.datetime);
+    if (step.values?.asked === "yes" || step.values?.asked === "no" || step.values?.answer === "no") {
+      return "Asked seller, not scheduled yet";
+    }
+    if (step.values?.answer === "yes") return "Scheduled";
+    return "";
+  }
   if (step.values?.answer === "yes") {
     return `Yes${step.values.datetime ? ` — ${when(step.values.datetime)}` : ""}`;
   }
@@ -74,7 +82,7 @@ function rows(deal) {
     ["ARV sheet", readHttpUrl(deal.arvSheetUrl)],
     ["Photos", stepLine(photos, "photos")],
     ["Photos link", readHttpUrl(deal.photosUrl)],
-    ["Open house", stepLine(house, "")],
+    ["Open house", stepLine(house, "openhouse")],
   ].filter(([, value]) => String(value || "").trim());
 }
 

@@ -170,11 +170,35 @@ const houseDone = await fetch(`${base}/api/deals/${createdBody.id}/tasks/${house
 });
 const houseBody = await houseDone.json();
 assert(houseDone.ok && houseBody.deal.ready, "all three steps are ready for TC");
+const houseBlankDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "8 Open House Ave", hbsName: "Andrew", purchasePrice: "36000", dateUc: "2026-12-17" }),
+});
+const houseBlankBody = await houseBlankDeal.json();
+const houseBlank = await fetch(`${base}/api/deals/${houseBlankBody.id}/tasks/${houseBlankBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({}),
+});
+assert(houseBlank.status === 422, "open house no longer requires Yes/No");
+const houseAsked = await fetch(`${base}/api/deals/${houseBlankBody.id}/tasks/${houseBlankBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ asked: "yes" }),
+});
+assert(houseAsked.ok && (await houseAsked.json()).deal.steps.find((step) => step.key === "acq.openhouse").done, "asking the seller without a time still completes Open House");
 const sent = await fetch(`${base}/api/deals/${createdBody.id}/sent`, { method: "POST" });
 const sentBody = await sent.json();
 assert(sent.ok && sentBody.sent && sentBody.sentAt, "mark sent to TC stays in the app");
 assert(sentBody.emailStatus?.sent === false && /Resend API key/.test(sentBody.emailStatus.reason || ""), "push to TC reports that the handoff email is not configured");
 const { formatHandoffEmail } = await import("./handoff-email.js");
+const houseMail = formatHandoffEmail({
+  address: "8 Open House Ave",
+  rep: "Andrew",
+  steps: [{ key: "acq.openhouse", values: { datetime: "2026-12-30T16:00" } }],
+});
+assert(houseMail.text.includes("Open house: 2026-12-30 16:00"), "the TC handoff email includes the scheduled open house time");
 const formatted = formatHandoffEmail({
   address: "419 W Pontiac St",
   rep: "Andrew",
@@ -868,7 +892,9 @@ assert(appSource.includes("Pick scheduled date") && appSource.includes("Change d
 assert(appSource.includes("photo-calendar") && appSource.includes("Sun") && appSource.includes("/api/nathan-availability?days=14&dealId="), "the photos calendar loads Nathan's live availability");
 assert(!appSource.includes("Photos Scheduled?") && appSource.includes('if (step.key === "acq.photos")'), "photos no longer shows Yes/No or Did you ask");
 assert(appSource.includes("deals.map((deal) => dealCard(deal))"), "the acquisitions board renders each deal card with its address header");
-assert(appSource.includes("photoScheduleBlock") && appSource.includes("Open House Scheduled?"), "open house still uses the Yes/No schedule flow");
+assert(appSource.includes("Schedule open house") && appSource.includes("calendly.event_scheduled") && appSource.includes("https://calendly.com/ltdpropertygroupfortwayne/dispo-open-house-schedule"), "open house opens the Dispo Calendly schedule");
+assert(appSource.includes("Open in new tab") && appSource.includes("Asked seller, not scheduled yet") && appSource.includes("hide_gdpr_banner"), "open house keeps a new-tab link and a tidy asked-seller fallback");
+assert(appSource.includes("Pick scheduled date") && appSource.includes("photo-calendar"), "photos still uses the scheduled-date calendar");
 assert(appSource.includes("function activeDeals()") && appSource.includes("!deal.sent"), "the active acquisitions list hides deals already sent to TC");
 assert(appSource.includes("location.assign(\"/\")") || appSource.includes('location.assign("/#/")'), "pushing from a task link returns the rep to the main screen");
 assert(appSource.includes("await render()") && appSource.includes("location.pathname"), "sign-in returns to the checklist path the rep opened");
