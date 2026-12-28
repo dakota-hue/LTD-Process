@@ -1,19 +1,10 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { one, run } from "./db.js";
 import { httpError } from "./logic.js";
 
-const COOKIE = "ltd_manager";
+const COOKIE = "ltd_session";
 const WEEK = 14 * 24 * 60 * 60;
 const hits = new Map();
-
-export const MANAGER = {
-  id: null,
-  name: "Manager",
-  email: "",
-  role: "manager",
-  title: "Manager",
-  source: "passcode",
-};
 
 export function sameSecret(given, expected) {
   const left = createHash("sha256").update(String(given ?? ""), "utf8").digest();
@@ -38,10 +29,72 @@ function clientKey(req) {
   return forwarded || req.ip || "anon";
 }
 
+export function hashPassword(password, salt = randomBytes(16).toString("hex")) {
+  return { salt, hash: scryptSync(String(password), salt, 64).toString("hex") };
+}
+
+export function passwordMatches(password, salt, hash) {
+  if (!salt || !hash) return false;
+  const given = scryptSync(String(password ?? ""), salt, 64);
+  const expected = Buffer.from(String(hash), "hex");
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+export async function passwordAccountCount() {
+  const row = await one("SELECT COUNT(*)::int AS n FROM users WHERE password_hash IS NOT NULL AND password_hash <> ''");
+  return Number(row?.n || 0);
+}
+
+function cleanEmail(value) {
+  return String(value || "").trim().toLowerCase();
+}
+
+function requirePassword(password) {
+  const text = String(password || "");
+  if (text.length < 10) throw httpError(400, "Use a password of at least 10 characters.");
+  return text;
+}
+
+export async function createFirstManager({ name, email, password }) {
+  if (await passwordAccountCount()) throw httpError(409, "The manager account is already set up.");
+  const clean = cleanEmail(email);
+  if (!clean || !clean.includes("@")) throw httpError(400, "Enter an email address.");
+  const secret = hashPassword(requirePassword(password));
+  const display = String(name || "").trim() || clean;
+  const existing = await one("SELECT id FROM users WHERE lower(email) = ?", [clean]);
+  if (existing) {
+    await run(
+      "UPDATE users SET name = ?, role = 'manager', title = 'Manager', password_hash = ?, password_salt = ? WHERE id = ?",
+      [display, secret.hash, secret.salt, existing.id],
+    );
+    return existing.id;
+  }
+  const info = await run(
+    "INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code, password_hash, password_salt) VALUES (?, ?, 'manager', 'Manager', '', '', '', ?, ?)",
+    [display, clean, secret.hash, secret.salt],
+  );
+  return Number(info.lastInsertRowid);
+}
+
+export async function addTeamAccount(actor, { name, email, password, role }) {
+  if (actor?.role !== "manager") throw httpError(403, "Only a manager can add an account.");
+  const clean = cleanEmail(email);
+  if (!clean || !clean.includes("@")) throw httpError(400, "Enter an email address.");
+  const found = await one("SELECT id FROM users WHERE lower(email) = ?", [clean]);
+  if (found) throw httpError(409, "That email already has an account.");
+  const secret = hashPassword(requirePassword(password));
+  const accountRole = role === "manager" ? "manager" : "team";
+  const display = String(name || "").trim() || clean;
+  const info = await run(
+    "INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code, password_hash, password_salt) VALUES (?, ?, ?, ?, '', '', '', ?, ?)",
+    [display, clean, accountRole, accountRole === "manager" ? "Manager" : "Team", secret.hash, secret.salt],
+  );
+  return { id: Number(info.lastInsertRowid), name: display, email: clean, role: accountRole };
+}
+
 async function sessionSecret() {
   const existing = await one("SELECT value FROM settings WHERE key = 'session_secret'");
   if (existing?.value) return existing.value;
-  const { randomBytes } = await import("node:crypto");
   const created = randomBytes(32).toString("base64url");
   await run(
     "INSERT INTO settings (key, value) VALUES ('session_secret', ?) ON CONFLICT (key) DO NOTHING",
@@ -60,7 +113,12 @@ function readCookie(req, name) {
   return "";
 }
 
-export async function managerFromCookie(req) {
+function cookieFlags() {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  return `HttpOnly; SameSite=Lax; Path=/${secure}`;
+}
+
+export async function actorFromCookie(req) {
   const token = readCookie(req, COOKIE);
   const dot = token.lastIndexOf(".");
   if (dot <= 0) return null;
@@ -72,32 +130,45 @@ export async function managerFromCookie(req) {
   } catch {
     return null;
   }
-  if (!payload?.exp || payload.exp < Date.now()) return null;
+  if (!payload?.exp || payload.exp < Date.now() || !payload.uid) return null;
   const expected = createHmac("sha256", await sessionSecret()).update(body).digest("base64url");
   const left = Buffer.from(sig);
   const right = Buffer.from(expected);
   if (left.length !== right.length || !timingSafeEqual(left, right)) return null;
-  return MANAGER;
-}
-
-export async function startManagerSession(req, res) {
-  if (!allowRate(`login:${clientKey(req)}`, 8)) throw httpError(429, "Too many attempts. Wait a few minutes.");
-  const expected = process.env.MANAGER_PASSCODE?.trim() || "";
-  if (!expected) throw httpError(503, "Manager access is not configured.");
-  if (!sameSecret(String(req.body?.passcode ?? ""), expected)) throw httpError(401, "That passcode is not right.");
-  const exp = Date.now() + WEEK * 1000;
-  const body = Buffer.from(JSON.stringify({ exp })).toString("base64url");
-  const sig = createHmac("sha256", await sessionSecret()).update(body).digest("base64url");
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  res.setHeader(
-    "Set-Cookie",
-    `${COOKIE}=${body}.${sig}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${WEEK}${secure}`,
+  const user = await one(
+    "SELECT id, name, email, role, title FROM users WHERE id = ? AND password_hash IS NOT NULL AND password_hash <> ''",
+    [Number(payload.uid)],
   );
+  if (!user) return null;
+  return { ...user, source: "account" };
 }
 
-export function clearManagerSession(res) {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  res.setHeader("Set-Cookie", `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
+async function setSession(res, userId) {
+  const exp = Date.now() + WEEK * 1000;
+  const body = Buffer.from(JSON.stringify({ uid: userId, exp })).toString("base64url");
+  const sig = createHmac("sha256", await sessionSecret()).update(body).digest("base64url");
+  res.setHeader("Set-Cookie", `${COOKIE}=${body}.${sig}; ${cookieFlags()}; Max-Age=${WEEK}`);
+}
+
+export async function startAccountSession(req, res) {
+  if (!allowRate(`login:${clientKey(req)}`, 8)) throw httpError(429, "Too many attempts. Wait a few minutes.");
+  const email = cleanEmail(req.body?.email);
+  const user = email ? await one("SELECT * FROM users WHERE lower(email) = ?", [email]) : null;
+  if (!user || !passwordMatches(req.body?.password, user.password_salt, user.password_hash)) {
+    throw httpError(401, "Email or password is not right.");
+  }
+  await setSession(res, user.id);
+  return { id: user.id, name: user.name, email: user.email, role: user.role, title: user.title };
+}
+
+export async function finishSetup(req, res) {
+  if (!allowRate(`setup:${clientKey(req)}`, 5)) throw httpError(429, "Too many attempts. Wait a few minutes.");
+  const id = await createFirstManager(req.body || {});
+  await setSession(res, id);
+}
+
+export function clearAccountSession(res) {
+  res.setHeader("Set-Cookie", `${COOKIE}=; ${cookieFlags()}; Max-Age=0`);
 }
 
 export function requireIntakeKey(req) {
@@ -133,4 +204,8 @@ export function contractPdf(body) {
     buffer,
     filename: String(body.signed_contract_filename || "Signed Contract.pdf").slice(0, 180),
   };
+}
+
+export function isFileToken(value) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ""));
 }

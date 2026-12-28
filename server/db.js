@@ -8,7 +8,7 @@ const published = (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
 const cache = globalThis;
 const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "migrations");
 
-export const FILE_COLUMNS = `id, deal_id, task_id, category, doc_type, display_name, stored_name, rel_path, drive_path, mime, size, placeholder, uploaded_by, uploaded_at`;
+export const FILE_COLUMNS = `id, public_id, deal_id, task_id, category, doc_type, display_name, stored_name, rel_path, drive_path, mime, size, placeholder, uploaded_by, uploaded_at`;
 
 function bind(text, params) {
   if (params && typeof params === "object" && !Array.isArray(params) && !Buffer.isBuffer(params) && !(params instanceof Uint8Array)) {

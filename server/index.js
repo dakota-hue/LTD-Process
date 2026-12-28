@@ -8,14 +8,17 @@ import { fileURLToPath } from "node:url";
 import { asBuffer, many, one, run } from "./db.js";
 import { publicActor } from "./identity.js";
 import {
-  MANAGER,
-  clearManagerSession,
+  actorFromCookie,
+  addTeamAccount,
+  clearAccountSession,
   contractPdf,
-  managerFromCookie,
+  finishSetup,
+  isFileToken,
+  passwordAccountCount,
   requireFileBudget,
   requireIntakeKey,
   requireZipBudget,
-  startManagerSession,
+  startAccountSession,
 } from "./access.js";
 import { CATEGORIES, PROFILE_FIELDS, SECTIONS } from "./fields.js";
 import { HBS } from "./fields.js";
@@ -140,14 +143,16 @@ export async function buildApp() {
     if (
       routePath === "/api/health"
       || routePath === "/api/auth/session"
+      || routePath === "/api/auth/setup"
+      || routePath === "/api/auth/setup-status"
       || routePath.startsWith("/api/task/")
       || routePath === "/api/intake/signed-contract"
     ) {
       next();
       return;
     }
-    const actor = await managerFromCookie(req);
-    if (!actor) throw httpError(401, "Enter the manager passcode.");
+    const actor = await actorFromCookie(req);
+    if (!actor) throw httpError(401, "Sign in to open the deal desk.");
     req.actor = actor;
     next();
   }));
@@ -156,15 +161,35 @@ export async function buildApp() {
     res.json({ ok: true });
   });
 
+  app.get("/api/auth/setup-status", asyncRoute(async (_req, res) => {
+    res.json({ needsSetup: (await passwordAccountCount()) === 0 });
+  }));
+
+  app.post("/api/auth/setup", asyncRoute(async (req, res) => {
+    await finishSetup(req, res);
+    res.status(201).json({ ok: true });
+  }));
+
   app.post("/api/auth/session", asyncRoute(async (req, res) => {
-    await startManagerSession(req, res);
-    res.json({ ok: true, manager: publicActor(MANAGER) });
+    const account = await startAccountSession(req, res);
+    res.json({ ok: true, account: publicActor(account) });
   }));
 
   app.post("/api/auth/logout", (_req, res) => {
-    clearManagerSession(res);
+    clearAccountSession(res);
     res.json({ ok: true });
   });
+
+  app.get("/api/accounts", asyncRoute(async (req, res) => {
+    if (req.actor.role !== "manager") throw httpError(403, "Only a manager can view accounts.");
+    const rows = await many("SELECT id, name, email, role FROM users WHERE password_hash IS NOT NULL AND password_hash <> '' ORDER BY id");
+    res.json({ accounts: rows });
+  }));
+
+  app.post("/api/accounts", asyncRoute(async (req, res) => {
+    const account = await addTeamAccount(req.actor, req.body || {});
+    res.status(201).json({ account });
+  }));
 
   app.get("/api/me", (req, res) => res.json(publicActor(req.actor)));
 
@@ -225,9 +250,13 @@ export async function buildApp() {
   app.get("/api/task/:token/files/:fileId", asyncRoute(async (req, res) => {
     requireFileBudget(req);
     const deal = await dealByRepToken(req.params.token);
+    if (!isFileToken(req.params.fileId)) {
+      res.status(404).json({ error: "File not found." });
+      return;
+    }
     const file = await one(
-      "SELECT display_name, content, doc_type, deal_id FROM files WHERE id = ?",
-      [Number(req.params.fileId)],
+      "SELECT display_name, content, doc_type, deal_id FROM files WHERE public_id = ?",
+      [String(req.params.fileId)],
     );
     if (!file?.content || Number(file.deal_id) !== Number(deal.id) || file.doc_type !== "Signed Contract") {
       res.status(404).json({ error: "File not found." });
@@ -348,7 +377,8 @@ export async function buildApp() {
 
   app.get("/api/files/:id", asyncRoute(async (req, res) => {
     requireFileBudget(req);
-    const file = await one("SELECT display_name, content FROM files WHERE id = ?", [Number(req.params.id)]);
+    if (!isFileToken(req.params.id)) return res.status(404).json({ error: "File not found." });
+    const file = await one("SELECT display_name, content FROM files WHERE public_id = ?", [String(req.params.id)]);
     if (!file?.content) return res.status(404).json({ error: "File not found." });
     sendStoredFile(res, file);
   }));

@@ -58,7 +58,7 @@ function toast(message, undo) {
   setTimeout(() => node.remove(), undo ? 6000 : 2400);
 }
 
-function shell(body, share = false) {
+function shell(body, share = false, signedIn = true) {
   app.innerHTML = `
     <header class="top">
       <div class="top-inner">
@@ -66,11 +66,16 @@ function shell(body, share = false) {
           <img src="/brand/white-ltd-logo.png" alt="LTD Property Group" />
           <span>LTD Process</span>
         </a>
-        ${share ? "" : `<nav class="nav"><a class="${state.route.name === "board" ? "active" : ""}" href="/#/">Acquisitions</a></nav>`}
+        ${share || !signedIn ? "" : `<nav class="nav"><a class="${state.route.name === "board" ? "active" : ""}" href="/#/">Acquisitions</a><button class="linkish" type="button" id="logout">Sign out</button></nav>`}
       </div>
     </header>
     <main class="wrap">${body}</main>
   `;
+  document.querySelector("#logout")?.addEventListener("click", async () => {
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+    state.deals = [];
+    renderLock();
+  });
   document.querySelectorAll("[data-copy]").forEach((button) => button.addEventListener("click", () => copyLink(button.dataset.copy)));
   document.querySelectorAll("[data-filter]").forEach((button) => button.addEventListener("click", () => { state.filter = button.dataset.filter; render(); }));
   document.querySelectorAll("[data-rep]").forEach((select) => select.addEventListener("change", () => { state.rep = select.value; render(); }));
@@ -202,7 +207,30 @@ function renderBoard() {
     </div>
     ${deals.length ? `<div class="stack">${deals.map(dealCard).join("")}</div>` : `<p class="empty">No acquisitions files still need action.</p>`}
     ${sent.length ? `<details class="more" ${state.showSent ? "open" : ""}><summary>Sent to TC (${sent.length})</summary><div class="stack">${sent.map(dealCard).join("")}</div></details>` : ""}
+    ${state.me?.role === "manager" ? `<details class="more"><summary>Team accounts</summary>
+      <form class="form-card" id="account-add">
+        <label>Name<input name="name" required /></label>
+        <label>Email<input name="email" type="email" required /></label>
+        <label>Password<input name="password" type="password" minlength="10" required /></label>
+        <button class="primary" type="submit">Add account</button>
+      </form>
+    </details>` : ""}
   `);
+  document.getElementById("account-add")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      await api("/api/accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: form.get("name"), email: form.get("email"), password: form.get("password"), role: "team" }),
+      });
+      toast("Account added");
+      event.currentTarget.reset();
+    } catch (error) {
+      toast(error.message);
+    }
+  });
   const focus = document.getElementById(`deal-${state.highlight}`);
   if (focus) focus.scrollIntoView({ block: "center" });
 }
@@ -283,27 +311,41 @@ async function loadBoard() {
   state.reps = data.reps;
 }
 
-function renderLock() {
+async function renderLock() {
+  let needsSetup = false;
+  try {
+    const status = await fetch("/api/auth/setup-status", { credentials: "same-origin" }).then((res) => res.json());
+    needsSetup = !!status.needsSetup;
+  } catch {
+    needsSetup = false;
+  }
   shell(`
-    <form class="form-card" id="passcode-form">
-      <h1>Manager passcode</h1>
-      <p class="sub">The full deal desk stays locked until the manager passcode is entered.</p>
-      <label>Passcode<input name="passcode" type="password" autocomplete="current-password" required /></label>
-      <button class="primary" type="submit">Open the desk</button>
-      <p class="sub" id="passcode-error"></p>
+    <form class="form-card" id="account-form">
+      <h1>${needsSetup ? "Create manager account" : "Sign in"}</h1>
+      <p class="sub">${needsSetup ? "Create the first manager account. After that, only a manager can add more people." : "Sign in with your email and password."}</p>
+      ${needsSetup ? `<label>Name<input name="name" autocomplete="name" required /></label>` : ""}
+      <label>Email<input name="email" type="email" autocomplete="username" required /></label>
+      <label>Password<input name="password" type="password" autocomplete="${needsSetup ? "new-password" : "current-password"}" required /></label>
+      <button class="primary" type="submit">${needsSetup ? "Create account" : "Sign in"}</button>
+      <p class="sub" id="account-error"></p>
     </form>
-  `);
-  document.getElementById("passcode-form").addEventListener("submit", async (event) => {
+  `, false, false);
+  document.getElementById("account-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const passcode = new FormData(event.currentTarget).get("passcode");
-    const res = await fetch("/api/auth/session", {
+    const form = new FormData(event.currentTarget);
+    const res = await fetch(needsSetup ? "/api/auth/setup" : "/api/auth/session", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ passcode }),
+      body: JSON.stringify({
+        name: form.get("name"),
+        email: form.get("email"),
+        password: form.get("password"),
+      }),
     });
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      document.getElementById("passcode-error").textContent = "That passcode is not right.";
+      document.getElementById("account-error").textContent = data.error || "Could not sign in.";
       return;
     }
     state.deals = [];
@@ -322,6 +364,8 @@ async function render() {
       renderBoard();
       return;
     }
+    const me = await api("/api/me");
+    state.me = me.data;
     if (!state.deals.length) await loadBoard();
     if (state.route.name === "deal") {
       const match = state.deals.find((item) => String(item.id) === String(state.route.id));
@@ -333,7 +377,7 @@ async function render() {
     renderBoard();
   } catch (error) {
     if (error.status === 401 && state.route?.name !== "share") {
-      renderLock();
+      await renderLock();
       return;
     }
     renderError(error);

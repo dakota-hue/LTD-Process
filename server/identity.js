@@ -1,5 +1,5 @@
 export async function actorFromRequest() {
-  const error = new Error("Enter the manager passcode.");
+  const error = new Error("Sign in to open the deal desk.");
   error.status = 401;
   throw error;
 }
