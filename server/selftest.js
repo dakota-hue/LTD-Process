@@ -695,7 +695,7 @@ const dominickBody = await dominickIntake.json();
 assert(dominickIntake.status === 201 && dominickBody.deal.rep === "Dominick", "a Dominick contract is stored for first-time setup");
 const loginStatus = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/login`);
 const loginStatusBody = await loginStatus.json();
-assert(loginStatus.ok && loginStatusBody.needsSetup === true && loginStatusBody.email === "dominick@selltoltd.com" && loginStatusBody.name === "Dominick", "a first-time rep link offers login setup");
+assert(loginStatus.ok && loginStatusBody.needsSetup === true && loginStatusBody.name === "Dominick" && !loginStatusBody.email, "a first-time rep link offers login setup without exposing the rep email");
 assert(!loginStatusBody.address && !loginStatusBody.seller && !loginStatusBody.price && !loginStatusBody.steps && !loginStatusBody.signedContract, "login setup status hides deal details");
 const hiddenDeal = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}`);
 const hiddenDealBody = await hiddenDeal.json().catch(() => ({}));
@@ -731,7 +731,7 @@ const reusedSetup = await nativeFetch(`${base}/api/checklist/${dominickBody.deal
 });
 assert(reusedSetup.status === 409, "setup cannot be reused once a password exists");
 const closedStatus = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/login`).then((res) => res.json());
-assert(closedStatus.needsSetup === false && closedStatus.email === "dominick@selltoltd.com", "a claimed rep link no longer offers account creation");
+assert(closedStatus.needsSetup === false && !closedStatus.email && !closedStatus.name, "a claimed rep link no longer offers account creation");
 const dominickBoard = await asUser(dominickCookie, "/api/deals").then((res) => res.json());
 assert(dominickBoard.deals.length === 1 && dominickBoard.deals[0].id === dominickBody.deal.id, "a newly created rep sees only their own deal");
 assert(!dominickBoard.deals.some((deal) => deal.id === kaneDealBody.id || deal.id === createdBody.id), "a newly created rep cannot see other reps' deals");

@@ -21,9 +21,11 @@ import {
   requestAuthLink,
   requireFileBudget,
   requireIntakeKey,
+  requireLoginStatusBudget,
   requireRepBudget,
   requireZipBudget,
   startAccountSession,
+  publicTaskLoginStatus,
   taskLoginStatus,
 } from "./access.js";
 import { CATEGORIES, PROFILE_FIELDS, SECTIONS } from "./fields.js";
@@ -292,7 +294,8 @@ export async function buildApp() {
   }));
   for (const prefix of ["/api/task", "/api/checklist"]) {
     app.get(`${prefix}/:token/login`, asyncRoute(async (req, res) => {
-      res.json(await taskLoginStatus(req.params.token));
+      await requireLoginStatusBudget(req);
+      res.json(publicTaskLoginStatus(await taskLoginStatus(req.params.token)));
     }));
     app.post(`${prefix}/:token/setup`, asyncRoute(async (req, res) => {
       const account = await completeTaskSetup(req, res, req.params.token);
