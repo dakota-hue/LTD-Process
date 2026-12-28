@@ -582,6 +582,7 @@ async function renderTaskSetup(status) {
       <h1>Create your LTD Process login</h1>
       <p class="sub">Choose a password to open your acquisitions checklist. Use at least 10 characters.</p>
       <label>Name<input name="name" type="text" autocomplete="name" value="${esc(status.name || "")}" required /></label>
+      <label>Email<input name="email" type="email" value="${esc(status.email || "")}" readonly /></label>
       <label>Password<input name="password" type="password" autocomplete="new-password" minlength="10" required /></label>
       <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="10" required /></label>
       <button class="primary" type="submit">Create login</button>
@@ -623,7 +624,7 @@ async function renderShareGate(token) {
     await renderTaskSetup(data);
     return;
   }
-  await renderLock();
+  await renderLock(data.email || "");
 }
 
 async function renderClaimPassword(token) {

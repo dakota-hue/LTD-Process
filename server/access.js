@@ -323,7 +323,8 @@ export async function taskLoginStatus(token) {
 export function publicTaskLoginStatus(status) {
   return {
     needsSetup: !!status?.needsSetup,
-    name: status?.needsSetup ? String(status.name || "") : "",
+    name: String(status?.name || ""),
+    email: String(status?.email || ""),
   };
 }
 
