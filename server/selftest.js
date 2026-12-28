@@ -149,7 +149,7 @@ const houseBody = await houseDone.json();
 assert(houseDone.ok && houseBody.deal.ready, "all three steps are ready for TC");
 const sent = await fetch(`${base}/api/deals/${createdBody.id}/sent`, { method: "POST" });
 const sentBody = await sent.json();
-assert(sent.ok && sentBody.sent, "mark sent to TC stays in the app");
+assert(sent.ok && sentBody.sent && sentBody.sentAt, "mark sent to TC stays in the app");
 assert(sentBody.emailStatus?.sent === false && /Resend API key/.test(sentBody.emailStatus.reason || ""), "push to TC reports that the handoff email is not configured");
 const { formatHandoffEmail } = await import("./handoff-email.js");
 const formatted = formatHandoffEmail({
@@ -598,6 +598,11 @@ const andrewCreate = await asUser(andrewCookie, "/api/deals", {
 assert(andrewCreate.status === 403, "a rep cannot create a deal");
 const managerBoard = await fetch(`${base}/api/deals`).then((res) => res.json());
 assert(managerBoard.deals.some((deal) => deal.id === createdBody.id) && managerBoard.deals.some((deal) => deal.id === kaneDealBody.id), "a manager still sees every deal");
+assert(managerBoard.deals.find((deal) => deal.id === createdBody.id)?.sent === true, "a pushed deal stays available for Sent to TC Docs");
+assert(managerBoard.deals.filter((deal) => !deal.sent).every((deal) => deal.id !== createdBody.id), "a pushed deal is no longer an active acquisitions file");
+const andrewSentBoard = await asUser(andrewCookie, "/api/deals").then((res) => res.json());
+assert(andrewSentBoard.deals.some((deal) => deal.id === createdBody.id && deal.sent), "a rep still sees their own pushed deal for Sent to TC Docs");
+assert(!andrewSentBoard.deals.some((deal) => deal.rep === "Kane"), "a rep sent list stays scoped to their own deals");
 
 const dominickIntake = await fetch(`${base}/api/intake/signed-contract`, {
   method: "POST",
@@ -739,7 +744,10 @@ assert(appSource.includes("if (error.status === 401)") && appSource.includes("aw
 assert(!appSource.includes('error.status === 401 && state.route?.name !== "share"'), "sign-in after a rep link returns to that deal page");
 assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resend"), "the desk has no Resend TC Email button");
 assert(!appSource.includes("Create manager account") && !appSource.includes("setupCode"), "the desk shows only the normal sign-in page");
-assert(appSource.includes("Create your LTD Process login") && appSource.includes("First time here? Set up your login") && appSource.includes("Forgot password?"), "the desk offers first-time setup and password reset");
+assert(appSource.includes("Create your LTD Process login") && appSource.includes("First time here? Set up your login") && appSource.includes("Forgot Password"), "the desk offers first-time setup and password reset");
+assert(appSource.includes("Sent to TC Docs") && appSource.includes("sent-deal") && appSource.includes("collapsed"), "pushed deals move into a collapsed Sent to TC Docs tab");
+assert(appSource.includes("function activeDeals()") && appSource.includes("!deal.sent"), "the active acquisitions list hides deals already sent to TC");
+assert(appSource.includes("location.assign(\"/\")") || appSource.includes('location.assign("/#/")'), "pushing from a task link returns the rep to the main screen");
 assert(appSource.includes("await render()") && appSource.includes("location.pathname"), "sign-in returns to the checklist path the rep opened");
 
 server.close();
