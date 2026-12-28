@@ -83,15 +83,15 @@ const duplicate = await fetch(`${base}/api/intake/signed-contract`, {
 });
 const duplicateBody = await duplicate.json();
 assert(duplicate.status === 200 && duplicateBody.deal.id === keystone.id && duplicateBody.rep_link === `/task/${keystone.repToken}`, "envelope id does not create a duplicate");
-assert(board.reps.includes("Andrew") && board.reps.includes("Dakota") && board.reps.includes("Jonny") && board.reps.includes("Dominick"), "rep list");
-assert(!["Devin", "Nadine", "Ryan"].some((name) => board.reps.includes(name)), "retired reps are not listed");
-assert(!deals.some((deal) => ["Devin", "Nadine", "Ryan"].includes(deal.rep)), "deals are not assigned to retired reps");
+assert(board.reps.includes("Andrew") && board.reps.includes("Jonny") && board.reps.includes("Dominick"), "rep list");
+assert(!["Devin", "Nadine", "Ryan", "Dakota", "AE", "DA", "AE & DA"].some((name) => board.reps.includes(name)), "retired reps are not listed");
+assert(!deals.some((deal) => ["Devin", "Nadine", "Ryan", "Dakota", "AE", "DA", "AE & DA"].includes(deal.rep)), "deals are not assigned to retired reps");
 const main = deals.find((deal) => deal.address === "1825 Main St");
 const webster = deals.find((deal) => deal.address === "914 W Webster St");
 const crescent = deals.find((deal) => deal.address === "2408 Crescent Ave");
 const lewis = deals.find((deal) => deal.address === "610 E Lewis St");
 assert(main.complete === 0 && main.steps.length === 3, "new contract has three open steps");
-assert(webster.steps.find((step) => step.key === "acq.arv").done && webster.complete === 1, "ARV upload is the only finished step");
+assert(webster.steps.find((step) => step.key === "acq.arv").done && webster.arvSheetUrl.startsWith("https://") && webster.complete === 1, "ARV link is the only finished step");
 assert(crescent.ready && crescent.complete === 3, "crescent is ready for TC");
 assert(lewis.complete === 2 && !lewis.ready, "lewis still needs the open house");
 
@@ -115,8 +115,14 @@ upload.set("payload", "{}");
 upload.set("files", new Blob([pdf], { type: "application/pdf" }), "ARV.pdf");
 const arvSubmit = await fetch(`${base}/api/deals/${createdBody.id}/tasks/${arv.id}/submit`, { method: "POST", body: upload });
 const arvBody = await arvSubmit.json();
-assert(arvSubmit.ok && arvBody.deal.steps.find((step) => step.key === "acq.arv").done, "ARV upload completes the step");
-assert(arvBody.deal.steps.find((step) => step.key === "acq.arv").file?.name?.includes("ARV"), "ARV filename is stored");
+assert(arvSubmit.status === 422 && !arvBody.deal.steps.find((step) => step.key === "acq.arv").done, "an uploaded file does not complete the ARV step");
+const pontiacLink = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/pontiac-arv" }),
+});
+const pontiacBody = await pontiacLink.json();
+assert(pontiacLink.ok && pontiacBody.steps.find((step) => step.key === "acq.arv").done, "ARV link completes the step");
 
 const photosEarly = await fetch(`${base}/api/deals/${createdBody.id}/tasks/${photos.id}/submit`, {
   method: "POST",
@@ -159,7 +165,7 @@ assert(sheet.ok && sheetBody.blocked && /Nothing was sent/.test(sheetBody.error)
 const linked = await fetch(`${base}/api/deals`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ street: "88 Link Ave", hbsName: "Dakota", purchasePrice: "61000", dateUc: "2026-12-18" }),
+  body: JSON.stringify({ street: "88 Link Ave", hbsName: "Andrew", purchasePrice: "61000", dateUc: "2026-12-18" }),
 });
 const linkedBody = await linked.json();
 const badArv = await fetch(`${base}/api/deals/${linkedBody.id}/links`, {
@@ -203,6 +209,13 @@ await run("UPDATE deals SET hbs_name = 'Nadine', acquisitions_rep_email = 'nadin
 await retireRemovedReps();
 const reassigned = await fetch(`${base}/api/deals/${main.id}`).then((res) => res.json());
 assert(reassigned.rep === "Andrew", "a retired rep is reassigned to Andrew");
+await run("UPDATE deals SET hbs_name = 'AE & DA' WHERE id = ?", [main.id]);
+await retireRemovedReps();
+const unlisted = await fetch(`${base}/api/deals/${main.id}`).then((res) => res.json());
+assert(unlisted.rep === "Andrew", "AE & DA is reassigned to Andrew");
+const { many } = await import("./db.js");
+const dakota = await many("SELECT role FROM users WHERE lower(email) = ?", ["dakota@selltoltd.com"]);
+assert(dakota[0]?.role === "manager", "Dakota Bailey remains a manager");
 
 const page = await fetch(`${base}/task/${createdBody.repToken}`);
 const pageText = await page.text();

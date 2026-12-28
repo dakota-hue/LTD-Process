@@ -5,7 +5,7 @@ export const DEFAULT_TEMPLATE = [
     phase: "Acquisitions",
     sort: 10,
     title: "ARV Sheet",
-    instructions: "Paste the ARV sheet link, or upload the filled-out sheet.",
+    instructions: "Paste the link to the filled-out ARV sheet.",
     gate: "form",
     required: 1,
     optional: 0,
@@ -17,7 +17,6 @@ export const DEFAULT_TEMPLATE = [
     docType: "ARV",
     config: {
       fields: [],
-      file: { label: "ARV sheet", docType: "ARV", category: "acquisitions", require: true },
     },
   },
   {
