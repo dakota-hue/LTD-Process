@@ -8,6 +8,7 @@
         { "type": "request.path", "op": "set", "args": "/api/:path*" }
       ]
     },
-    { "source": "/task/:path*", "destination": "/index.html" }
+    { "source": "/task/:path*", "destination": "/index.html" },
+    { "source": "/setup/:path*", "destination": "/index.html" }
   ]
 }

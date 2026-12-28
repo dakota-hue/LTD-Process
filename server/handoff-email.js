@@ -288,6 +288,54 @@ export function formatRepReadyEmail(deal) {
   return { subject, text, html, taskUrl };
 }
 
+const capturedAuthMail = [];
+
+export function takeCapturedAuthMail() {
+  return capturedAuthMail.splice(0, capturedAuthMail.length);
+}
+
+export function formatAuthEmail({ name, purpose, token }) {
+  const setupUrl = `${appOrigin()}/setup/${token}`;
+  const reset = purpose === "reset";
+  const subject = reset ? "Reset your LTD Process password" : "Set up your LTD Process login";
+  const greeting = name ? `Hi ${name},` : "Hi,";
+  const action = reset ? "Reset your password" : "Set your password";
+  const intro = reset
+    ? "Use this one-time link to choose a new LTD Process password. It expires in 60 minutes."
+    : "Use this one-time link to create your LTD Process login. It expires in 60 minutes.";
+  const text = [greeting, "", intro, "", `${action}: ${setupUrl}`].join("\n");
+  const html = `<!DOCTYPE html><html><body style="margin:0;background:#f4f6f8;font-family:Arial,sans-serif;color:#1b1f24">
+    <div style="max-width:640px;margin:24px auto;background:#fff;border:1px solid #e3e7ec;border-radius:12px;padding:24px">
+      <p style="margin:0 0 4px;font-size:12px;letter-spacing:.08em;color:#5c6570">LTD PROPERTY GROUP</p>
+      <h1 style="margin:0 0 16px;font-size:22px">${esc(subject)}</h1>
+      <p style="margin:0 0 16px">${esc(greeting)}</p>
+      <p style="margin:0 0 16px">${esc(intro)}</p>
+      <p style="margin:24px 0 0"><a href="${esc(setupUrl)}" style="display:inline-block;background:#1d4f91;color:#fff;text-decoration:none;padding:12px 18px;border-radius:8px">${esc(action)}</a></p>
+      <p style="margin:12px 0 0"><a href="${esc(setupUrl)}" style="color:#1d4f91">${esc(setupUrl)}</a></p>
+    </div>
+  </body></html>`;
+  return { subject, text, html, setupUrl };
+}
+
+export async function sendAuthEmail({ to, name, purpose, token }) {
+  const message = formatAuthEmail({ name, purpose, token });
+  if (process.env.LTD_CAPTURE_MAIL === "1") {
+    capturedAuthMail.push({ to, purpose, token, ...message });
+    return { sent: true, to };
+  }
+  const smtpHost = process.env.SMTP_HOST?.trim() || "";
+  const resendKey = process.env.RESEND_API_KEY?.trim() || "";
+  if (!smtpHost && !resendKey) {
+    return { sent: false, reason: "Email is not configured." };
+  }
+  const from = smtpHost
+    ? (process.env.SMTP_FROM?.trim() || process.env.SMTP_USER || "LTD Process <docs@selltoltd.com>")
+    : await handoffFromAddress();
+  if (smtpHost) await sendWithSmtp({ to, from, subject: message.subject, text: message.text, html: message.html });
+  else await sendWithResend({ to, from, subject: message.subject, text: message.text, html: message.html });
+  return { sent: true, to };
+}
+
 export async function sendRepReadyEmail(dealId) {
   const deal = await acqView(dealId);
   const to = repReadyRecipient(deal);

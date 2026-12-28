@@ -8,6 +8,7 @@ process.env.PORT = "0";
 process.env.INTAKE_API_KEY = "intake-test-key";
 delete process.env.MANAGER_PASSCODE;
 process.env.MANAGER_SETUP_CODE = "one-time-setup-code";
+process.env.LTD_CAPTURE_MAIL = "1";
 
 const { default: app } = await import("../server.js");
 const { default: handler, applyRequestUrl } = await import("../api/index.js");
@@ -598,6 +599,139 @@ assert(andrewCreate.status === 403, "a rep cannot create a deal");
 const managerBoard = await fetch(`${base}/api/deals`).then((res) => res.json());
 assert(managerBoard.deals.some((deal) => deal.id === createdBody.id) && managerBoard.deals.some((deal) => deal.id === kaneDealBody.id), "a manager still sees every deal");
 
+const dominickIntake = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: intakeHeaders,
+  body: JSON.stringify({
+    property_address: "21 Setup Ave",
+    acquisitions_rep: "Dominick",
+    acquisitions_rep_email: "dominick@selltoltd.com",
+    seller_name: "Hidden Seller",
+    purchase_price: 72000,
+    docusign_envelope_id: "ENV-DOMINICK-SETUP",
+  }),
+});
+const dominickBody = await dominickIntake.json();
+assert(dominickIntake.status === 201 && dominickBody.deal.rep === "Dominick", "a Dominick contract is stored for first-time setup");
+const loginStatus = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/login`);
+const loginStatusBody = await loginStatus.json();
+assert(loginStatus.ok && loginStatusBody.needsSetup === true && loginStatusBody.email === "dominick@selltoltd.com" && loginStatusBody.name === "Dominick", "a first-time rep link offers login setup");
+assert(!loginStatusBody.address && !loginStatusBody.seller && !loginStatusBody.price && !loginStatusBody.steps && !loginStatusBody.signedContract, "login setup status hides deal details");
+const hiddenDeal = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}`);
+const hiddenDealBody = await hiddenDeal.json().catch(() => ({}));
+assert(hiddenDeal.status === 401 && !hiddenDealBody.address && !hiddenDealBody.seller, "deal data stays hidden until the rep creates a login");
+const shortSetup = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/setup`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name: "Dominick", password: "short", confirm: "short" }),
+});
+assert(shortSetup.status === 400, "first-time setup keeps the existing password rule");
+const mismatchSetup = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/setup`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name: "Dominick", password: "dominick-password", confirm: "dominick-other" }),
+});
+assert(mismatchSetup.status === 400, "first-time setup requires matching passwords");
+const createdLogin = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/setup`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name: "Dominick", password: "dominick-password", confirm: "dominick-password" }),
+});
+const createdLoginCookies = typeof createdLogin.headers.getSetCookie === "function" ? createdLogin.headers.getSetCookie() : [];
+const dominickCookie = createdLoginCookies.map((item) => item.split(";")[0]).join("; ");
+const createdLoginBody = await createdLogin.json();
+assert(createdLogin.ok && createdLoginBody.account?.role === "team" && dominickCookie.includes("ltd_session="), "first-time setup creates a team session");
+const afterSetup = await asUser(dominickCookie, `/api/checklist/${dominickBody.deal.repToken}`);
+const afterSetupBody = await afterSetup.json();
+assert(afterSetup.ok && afterSetupBody.address === "21 Setup Ave", "a newly created rep login opens that deal checklist");
+const reusedSetup = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/setup`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name: "Dominick", password: "another-password", confirm: "another-password" }),
+});
+assert(reusedSetup.status === 409, "setup cannot be reused once a password exists");
+const closedStatus = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/login`).then((res) => res.json());
+assert(closedStatus.needsSetup === false && closedStatus.email === "dominick@selltoltd.com", "a claimed rep link no longer offers account creation");
+const dominickBoard = await asUser(dominickCookie, "/api/deals").then((res) => res.json());
+assert(dominickBoard.deals.length === 1 && dominickBoard.deals[0].id === dominickBody.deal.id, "a newly created rep sees only their own deal");
+assert(!dominickBoard.deals.some((deal) => deal.id === kaneDealBody.id || deal.id === createdBody.id), "a newly created rep cannot see other reps' deals");
+const dominickOther = await asUser(dominickCookie, `/api/deals/${kaneDealBody.id}`);
+assert(dominickOther.status === 403, "a newly created rep cannot open another rep's deal");
+
+const { takeCapturedAuthMail } = await import("./handoff-email.js");
+takeCapturedAuthMail();
+const unknownLink = await nativeFetch(`${base}/api/auth/request-link`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "stranger@example.com", purpose: "setup" }),
+});
+const unknownLinkBody = await unknownLink.json();
+assert(unknownLink.ok && /If that email is on the team list/.test(unknownLinkBody.message || ""), "an unknown email still gets the generic setup message");
+assert(takeCapturedAuthMail().length === 0, "an unknown email does not send a setup message");
+const setupLink = await nativeFetch(`${base}/api/auth/request-link`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "rocelie@selltoltd.com", purpose: "setup" }),
+});
+const setupLinkBody = await setupLink.json();
+const setupMail = takeCapturedAuthMail();
+assert(setupLink.ok && setupLinkBody.message === unknownLinkBody.message, "a known first-time email gets the same generic setup message");
+assert(setupMail.length === 1 && setupMail[0].to === "rocelie@selltoltd.com" && setupMail[0].setupUrl.includes("/setup/"), "a known first-time rep is emailed a setup link");
+const peeked = await nativeFetch(`${base}/api/auth/setup-link/${setupMail[0].token}`).then((res) => res.json());
+assert(peeked.ok && peeked.email === "rocelie@selltoltd.com" && peeked.purpose === "setup", "a setup link opens the password form");
+const claimed = await nativeFetch(`${base}/api/auth/setup-link`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ token: setupMail[0].token, password: "rocelie-password", confirm: "rocelie-password" }),
+});
+const claimedCookies = typeof claimed.headers.getSetCookie === "function" ? claimed.headers.getSetCookie() : [];
+assert(claimed.ok && claimedCookies.some((item) => item.startsWith("ltd_session=")), "claiming a setup link signs the rep in");
+const reusedClaim = await nativeFetch(`${base}/api/auth/setup-link`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ token: setupMail[0].token, password: "rocelie-password", confirm: "rocelie-password" }),
+});
+assert(reusedClaim.status === 404, "a setup token can be used only once");
+const resetLink = await nativeFetch(`${base}/api/auth/request-link`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "andrew@selltoltd.com", purpose: "reset" }),
+});
+const resetMail = takeCapturedAuthMail();
+assert(resetLink.ok && resetMail.length === 1 && resetMail[0].purpose === "reset", "forgot password emails a one-time reset link");
+const resetClaim = await nativeFetch(`${base}/api/auth/setup-link`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ token: resetMail[0].token, password: "andrew-password-2", confirm: "andrew-password-2" }),
+});
+assert(resetClaim.ok, "a reset link saves the new password");
+const oldAndrew = await nativeFetch(`${base}/api/auth/session`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "andrew@selltoltd.com", password: "andrew-password" }),
+});
+const newAndrew = await nativeFetch(`${base}/api/auth/session`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "andrew@selltoltd.com", password: "andrew-password-2" }),
+});
+assert(oldAndrew.status === 401 && newAndrew.ok, "the old password stops working after a reset");
+const { createHash } = await import("node:crypto");
+const { run } = await import("./db.js");
+const expiredRaw = "expiredtokenvalueexpiredtoken12";
+await run(
+  "INSERT INTO auth_tokens (email, token_hash, purpose, expires_at) VALUES (?, ?, 'setup', ?)",
+  ["daphne@selltoltd.com", createHash("sha256").update(expiredRaw).digest("hex"), new Date(Date.now() - 1000).toISOString()],
+);
+const expiredClaim = await nativeFetch(`${base}/api/auth/setup-link`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ token: expiredRaw, password: "daphne-password", confirm: "daphne-password" }),
+});
+assert(expiredClaim.status === 404, "an expired setup token is rejected");
+const setupPage = await nativeFetch(`${base}/setup/${setupMail[0].token}`);
+assert(setupPage.ok && (await setupPage.text()).includes("LTD Process"), "the emailed setup page is the app shell");
+
 const page = await fetch(`${base}/task/${createdBody.repToken}`);
 assert(page.ok && (await page.text()).includes("LTD Process"), "rep link page is the app shell");
 const appSource = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
@@ -605,6 +739,7 @@ assert(appSource.includes("if (error.status === 401)") && appSource.includes("aw
 assert(!appSource.includes('error.status === 401 && state.route?.name !== "share"'), "sign-in after a rep link returns to that deal page");
 assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resend"), "the desk has no Resend TC Email button");
 assert(!appSource.includes("Create manager account") && !appSource.includes("setupCode"), "the desk shows only the normal sign-in page");
+assert(appSource.includes("Create your LTD Process login") && appSource.includes("First time here? Set up your login") && appSource.includes("Forgot password?"), "the desk offers first-time setup and password reset");
 assert(appSource.includes("await render()") && appSource.includes("location.pathname"), "sign-in returns to the checklist path the rep opened");
 
 server.close();

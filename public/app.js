@@ -7,6 +7,8 @@ const money = (value) => (value === null || value === undefined || value === "" 
 function currentRoute() {
   const match = location.pathname.match(/^\/task\/([^/]+)\/?$/);
   if (match) return { name: "share", token: decodeURIComponent(match[1]) };
+  const setup = location.pathname.match(/^\/setup\/([^/]+)\/?$/);
+  if (setup) return { name: "setup", token: decodeURIComponent(setup[1]) };
   const parts = (location.hash.replace(/^#/, "") || "/").split("/").filter(Boolean);
   if (!parts.length || parts[0] === "acquisitions") return { name: "board" };
   if (parts[0] === "d" && parts[1]) return { name: "deal", id: parts[1] };
@@ -312,17 +314,9 @@ async function loadBoard() {
   state.reps = data.reps;
 }
 
-async function renderLock() {
-  shell(`
-    <form class="form-card" id="account-form">
-      <h1>Sign in</h1>
-      <p class="sub">Sign in with your email and password.</p>
-      <label>Email<input name="email" type="email" autocomplete="username" required /></label>
-      <label>Password<input name="password" type="password" autocomplete="current-password" required /></label>
-      <button class="primary" type="submit">Sign in</button>
-      <p class="sub" id="account-error"></p>
-    </form>
-  `, false, false);
+function bindSignIn(prefillEmail = "") {
+  const emailInput = document.querySelector('#account-form input[name="email"]');
+  if (emailInput && prefillEmail) emailInput.value = prefillEmail;
   document.getElementById("account-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -343,11 +337,164 @@ async function renderLock() {
     state.deals = [];
     await render();
   });
+  document.getElementById("setup-login")?.addEventListener("click", () => renderRequestLink("setup"));
+  document.getElementById("forgot-password")?.addEventListener("click", () => renderRequestLink("reset"));
+}
+
+async function renderLock(prefillEmail = "") {
+  shell(`
+    <form class="form-card" id="account-form">
+      <h1>Sign in</h1>
+      <p class="sub">Sign in with your email and password.</p>
+      <label>Email<input name="email" type="email" autocomplete="username" required /></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required /></label>
+      <button class="primary" type="submit">Sign in</button>
+      <p class="auth-links">
+        <button class="linkish" type="button" id="setup-login">First time here? Set up your login</button>
+        <button class="linkish" type="button" id="forgot-password">Forgot password?</button>
+      </p>
+      <p class="sub" id="account-error"></p>
+    </form>
+  `, false, false);
+  bindSignIn(prefillEmail);
+}
+
+function renderRequestLink(purpose) {
+  const reset = purpose === "reset";
+  shell(`
+    <form class="form-card" id="request-form">
+      <h1>${reset ? "Reset your password" : "Set up your login"}</h1>
+      <p class="sub">${reset ? "Enter your team email and we will send a one-time reset link." : "Enter your team email and we will send a one-time setup link."}</p>
+      <label>Email<input name="email" type="email" autocomplete="username" required /></label>
+      <button class="primary" type="submit">${reset ? "Send reset link" : "Send setup link"}</button>
+      <p class="auth-links"><button class="linkish" type="button" id="back-signin">Back to sign in</button></p>
+      <p class="sub" id="account-error"></p>
+    </form>
+  `, false, false);
+  document.getElementById("back-signin").addEventListener("click", () => renderLock());
+  document.getElementById("request-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const res = await fetch("/api/auth/request-link", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: form.get("email"), purpose }),
+    });
+    const data = await res.json().catch(() => ({}));
+    const note = document.getElementById("account-error");
+    if (!res.ok) {
+      note.textContent = data.error || "Could not send that link.";
+      return;
+    }
+    note.textContent = data.message || "If that email is on the team list, we sent a setup link. Check your inbox.";
+  });
+}
+
+async function renderTaskSetup(status) {
+  shell(`
+    <form class="form-card" id="task-setup-form">
+      <h1>Create your LTD Process login</h1>
+      <p class="sub">Choose a password to open your acquisitions checklist. Use at least 10 characters.</p>
+      <label>Name<input name="name" type="text" autocomplete="name" value="${esc(status.name || "")}" required /></label>
+      <label>Email<input name="email" type="email" value="${esc(status.email || "")}" readonly /></label>
+      <label>Password<input name="password" type="password" autocomplete="new-password" minlength="10" required /></label>
+      <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="10" required /></label>
+      <button class="primary" type="submit">Create login</button>
+      <p class="sub" id="account-error"></p>
+    </form>
+  `, false, false);
+  document.getElementById("task-setup-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const res = await fetch(`/api/checklist/${encodeURIComponent(state.route.token)}/setup`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: form.get("name"),
+        password: form.get("password"),
+        confirm: form.get("confirm"),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      document.getElementById("account-error").textContent = data.error || "Could not create that login.";
+      return;
+    }
+    state.deals = [];
+    await render();
+  });
+}
+
+async function renderShareGate(token) {
+  const res = await fetch(`/api/checklist/${encodeURIComponent(token)}/login`, { credentials: "same-origin" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    renderError(new Error(data.error || "This checklist link is not on a deal."));
+    return;
+  }
+  if (data.needsSetup) {
+    await renderTaskSetup(data);
+    return;
+  }
+  await renderLock(data.email || "");
+}
+
+async function renderClaimPassword(token) {
+  const res = await fetch(`/api/auth/setup-link/${encodeURIComponent(token)}`, { credentials: "same-origin" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    shell(`
+      <div class="form-card">
+        <h1>This link is no longer valid</h1>
+        <p class="sub">${esc(data.error || "This setup link is invalid or has expired.")}</p>
+        <p class="auth-links"><a class="linkish" href="/">Back to sign in</a></p>
+      </div>
+    `, false, false);
+    return;
+  }
+  const reset = data.purpose === "reset";
+  shell(`
+    <form class="form-card" id="claim-form">
+      <h1>${reset ? "Set a new password" : "Set your password"}</h1>
+      <p class="sub">Choose a password with at least 10 characters.</p>
+      <label>Email<input name="email" type="email" value="${esc(data.email || "")}" readonly /></label>
+      <label>Password<input name="password" type="password" autocomplete="new-password" minlength="10" required /></label>
+      <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="10" required /></label>
+      <button class="primary" type="submit">${reset ? "Save password" : "Create login"}</button>
+      <p class="sub" id="account-error"></p>
+    </form>
+  `, false, false);
+  document.getElementById("claim-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const save = await fetch("/api/auth/setup-link", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token,
+        password: form.get("password"),
+        confirm: form.get("confirm"),
+      }),
+    });
+    const saved = await save.json().catch(() => ({}));
+    if (!save.ok) {
+      document.getElementById("account-error").textContent = saved.error || "Could not save that password.";
+      return;
+    }
+    location.assign("/");
+  });
 }
 
 async function render() {
   try {
     state.route = currentRoute();
+    if (state.route.name === "setup") {
+      await renderClaimPassword(state.route.token);
+      return;
+    }
     if (state.route.name === "share") {
       const { data } = await api(`/api/checklist/${encodeURIComponent(state.route.token)}`);
       state.deals = [data];
@@ -369,6 +516,10 @@ async function render() {
     renderBoard();
   } catch (error) {
     if (error.status === 401) {
+      if (state.route?.name === "share") {
+        await renderShareGate(state.route.token);
+        return;
+      }
       await renderLock();
       return;
     }

@@ -11,14 +11,20 @@ import {
   allowRate,
   actorFromCookie,
   addTeamAccount,
+  claimAuthLink,
   clearAccountSession,
+  completeTaskSetup,
   contractPdf,
   isFileToken,
+  isPublicAuthPath,
+  peekAuthLink,
+  requestAuthLink,
   requireFileBudget,
   requireIntakeKey,
   requireRepBudget,
   requireZipBudget,
   startAccountSession,
+  taskLoginStatus,
 } from "./access.js";
 import { CATEGORIES, PROFILE_FIELDS, SECTIONS } from "./fields.js";
 import { HBS } from "./fields.js";
@@ -139,13 +145,7 @@ export async function buildApp() {
       return;
     }
     res.setHeader("Cache-Control", "private, no-store");
-    if (
-      routePath === "/api/health"
-      || routePath === "/api/auth/session"
-      || routePath === "/api/auth/setup"
-      || routePath === "/api/auth/setup-status"
-      || routePath === "/api/intake/signed-contract"
-    ) {
+    if (isPublicAuthPath(routePath)) {
       next();
       return;
     }
@@ -169,6 +169,19 @@ export async function buildApp() {
 
   app.post("/api/auth/session", asyncRoute(async (req, res) => {
     const account = await startAccountSession(req, res);
+    res.json({ ok: true, account: publicActor(account) });
+  }));
+
+  app.post("/api/auth/request-link", asyncRoute(async (req, res) => {
+    res.json(await requestAuthLink(req));
+  }));
+
+  app.get("/api/auth/setup-link/:token", asyncRoute(async (req, res) => {
+    res.json(await peekAuthLink(req.params.token));
+  }));
+
+  app.post("/api/auth/setup-link", asyncRoute(async (req, res) => {
+    const account = await claimAuthLink(req, res);
     res.json({ ok: true, account: publicActor(account) });
   }));
 
@@ -252,6 +265,13 @@ export async function buildApp() {
     res.json(deal);
   }));
   for (const prefix of ["/api/task", "/api/checklist"]) {
+    app.get(`${prefix}/:token/login`, asyncRoute(async (req, res) => {
+      res.json(await taskLoginStatus(req.params.token));
+    }));
+    app.post(`${prefix}/:token/setup`, asyncRoute(async (req, res) => {
+      const account = await completeTaskSetup(req, res, req.params.token);
+      res.json({ ok: true, account: publicActor(account) });
+    }));
     app.get(`${prefix}/:token`, asyncRoute(async (req, res) => {
       await requireFileBudget(req);
       const deal = await dealByRepToken(req.params.token);
@@ -578,6 +598,10 @@ export async function buildApp() {
   });
 
   app.get(/^\/task\/[^/]+\/?$/, (_req, res) => {
+    res.sendFile(path.join(__dirname, "..", "public", "index.html"));
+  });
+
+  app.get(/^\/setup\/[^/]+\/?$/, (_req, res) => {
     res.sendFile(path.join(__dirname, "..", "public", "index.html"));
   });
 
