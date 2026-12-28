@@ -1269,7 +1269,9 @@ export async function acqView(dealId, scopeToken = "") {
     };
   }).filter(Boolean);
   const complete = steps.filter((step) => step.done).length;
-  const sent = parseJson(deal.extras, {}).sentToTc === true;
+  const extras = parseJson(deal.extras, {});
+  const sent = extras.sentToTc === true;
+  const sentAt = sent ? (extras.sentAt || deal.updated_at || "") : "";
   const signed = [...files].reverse().find((item) => !item.placeholder && item.doc_type === "Signed Contract");
   return {
     id: deal.id,
@@ -1297,6 +1299,7 @@ export async function acqView(dealId, scopeToken = "") {
     total: steps.length || 3,
     ready: complete === 3 && !sent,
     sent,
+    sentAt,
     repToken,
     steps,
   };
@@ -1485,7 +1488,8 @@ export async function markSentToTc(dealId) {
   const deal = await loadDeal(dealId);
   const extras = parseJson(deal.extras, {});
   extras.sentToTc = true;
-  await run("UPDATE deals SET extras = ?, section = 'sent_to_tc', section_mode = 'manual', updated_at = ? WHERE id = ?", [JSON.stringify(extras), nowIso(), dealId]);
+  extras.sentAt = nowIso();
+  await run("UPDATE deals SET extras = ?, section = 'sent_to_tc', section_mode = 'manual', updated_at = ? WHERE id = ?", [JSON.stringify(extras), extras.sentAt, dealId]);
   const view = await acqView(dealId);
   const { sendHandoffEmail } = await import("./handoff-email.js");
   view.emailStatus = await sendHandoffEmail(dealId);
@@ -1496,6 +1500,7 @@ export async function undoSentToTc(dealId) {
   const deal = await loadDeal(dealId);
   const extras = parseJson(deal.extras, {});
   extras.sentToTc = false;
+  extras.sentAt = "";
   await run("UPDATE deals SET extras = ?, section = 'new_contracts', section_mode = 'auto', updated_at = ? WHERE id = ?", [JSON.stringify(extras), nowIso(), dealId]);
   return acqView(dealId);
 }

@@ -1,5 +1,5 @@
 const app = document.querySelector("#app");
-const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "" };
+const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false };
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const money = (value) => (value === null || value === undefined || value === "" ? "" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(value)));
@@ -11,6 +11,7 @@ function currentRoute() {
   if (setup) return { name: "setup", token: decodeURIComponent(setup[1]) };
   const parts = (location.hash.replace(/^#/, "") || "/").split("/").filter(Boolean);
   if (!parts.length || parts[0] === "acquisitions") return { name: "board" };
+  if (parts[0] === "sent") return { name: "sent" };
   if (parts[0] === "d" && parts[1]) return { name: "deal", id: parts[1] };
   return { name: "board" };
 }
@@ -43,8 +44,12 @@ async function api(url, options = {}) {
   return { status: res.status, data };
 }
 
-function toast(message, undo, holdMs) {
+function clearToasts() {
   document.querySelectorAll(".toast").forEach((node) => node.remove());
+}
+
+function toast(message, undo, holdMs) {
+  clearToasts();
   const node = document.createElement("div");
   node.className = "toast";
   node.textContent = message;
@@ -61,6 +66,34 @@ function toast(message, undo, holdMs) {
   setTimeout(() => node.remove(), hold);
 }
 
+function rememberToast(message, undoId, holdMs) {
+  sessionStorage.setItem("ltd_toast", JSON.stringify({ message, undoId: undoId || null, holdMs: holdMs || 0 }));
+}
+
+function showRememberedToast() {
+  const raw = sessionStorage.getItem("ltd_toast");
+  if (!raw) return;
+  sessionStorage.removeItem("ltd_toast");
+  try {
+    const pending = JSON.parse(raw);
+    toast(pending.message, pending.undoId ? async () => {
+      const undone = await api(`/api/deals/${pending.undoId}/sent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ undo: true }),
+      });
+      state.deals = state.deals.map((deal) => deal.id === undone.data.id ? undone.data : deal);
+      if (!state.deals.some((deal) => deal.id === undone.data.id)) state.deals.unshift(undone.data);
+      state.highlight = undone.data.id;
+      location.hash = "#/";
+      render();
+      toast("Back on the list");
+    } : undefined, pending.holdMs || undefined);
+  } catch {
+    // Ignore a leftover toast payload.
+  }
+}
+
 function shell(body, share = false, signedIn = true) {
   app.innerHTML = `
     <header class="top">
@@ -69,7 +102,7 @@ function shell(body, share = false, signedIn = true) {
           <img src="/brand/white-ltd-logo.png" alt="LTD Property Group" />
           <span>LTD Process</span>
         </a>
-        ${share || !signedIn ? "" : `<nav class="nav"><a class="${state.route.name === "board" ? "active" : ""}" href="/#/">Acquisitions</a><button class="linkish" type="button" id="logout">Sign out</button></nav>`}
+        ${share || !signedIn ? "" : `<nav class="nav"><a class="${state.route.name === "board" || state.route.name === "deal" ? "active" : ""}" href="/#/">Acquisitions</a><a class="${state.route.name === "sent" ? "active" : ""}" href="/#/sent">Sent to TC Docs</a><button class="linkish" type="button" id="logout">Sign out</button></nav>`}
       </div>
     </header>
     <main class="wrap">${body}</main>
@@ -77,6 +110,9 @@ function shell(body, share = false, signedIn = true) {
   document.querySelector("#logout")?.addEventListener("click", async () => {
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
     state.deals = [];
+    state.boardLoaded = false;
+    state.expandedSent = new Set();
+    clearToasts();
     renderLock();
   });
   document.querySelectorAll("[data-copy]").forEach((button) => button.addEventListener("click", () => copyLink(button.dataset.copy)));
@@ -84,6 +120,7 @@ function shell(body, share = false, signedIn = true) {
   document.querySelectorAll("[data-rep]").forEach((select) => select.addEventListener("change", () => { state.rep = select.value; render(); }));
   document.querySelectorAll("[data-choice]").forEach((button) => button.addEventListener("click", onChoice));
   document.querySelectorAll("[data-send]").forEach((button) => button.addEventListener("click", markSent));
+  document.querySelectorAll("[data-toggle-sent]").forEach((button) => button.addEventListener("click", () => toggleSentDeal(button.dataset.toggleSent)));
   document.querySelectorAll("[data-set-rep]").forEach((select) => select.addEventListener("change", () => changeRep(select)));
   document.querySelectorAll("[data-when]").forEach((input) => input.addEventListener("change", async () => {
     const values = stepValues(input.dataset.when);
@@ -133,7 +170,7 @@ function prettyDate(value) {
   return `${Number(match[2])}/${Number(match[3])}/${match[1]}`;
 }
 
-function dealCard(deal, share = false) {
+function dealCard(deal, share = false, nested = false) {
   const reps = (state.reps.length ? state.reps : ["Andrew", "Dominick", "Jonny", "Dakota"]).filter((rep) => !["AE", "DA", "AE & DA"].includes(rep));
   const progress = deal.sent ? "Sent to TC" : deal.ready ? "3/3 Ready for TC" : `${deal.complete}/3`;
   const secondary = [
@@ -145,14 +182,14 @@ function dealCard(deal, share = false) {
     detail("Seller email", deal.sellerEmail),
   ].join("");
   return `
-    <article class="card deal ${state.highlight === deal.id ? "highlight" : ""}" id="deal-${deal.id}">
-      <div class="row">
+    <article class="card deal ${state.highlight === deal.id ? "highlight" : ""}" ${nested ? "" : `id="deal-${deal.id}"`}>
+      ${nested ? "" : `<div class="row">
         <div>
           <h3>${esc(deal.address)}</h3>
           <p class="sub">${esc(deal.contractType || "Signed contract")}</p>
         </div>
         <span class="status ${deal.ready || deal.sent ? "done" : "wait"}">${esc(progress)}</span>
-      </div>
+      </div>`}
       <dl class="details">
         ${detail("Seller", deal.seller)}
         ${detail("Purchase price", deal.price ? money(deal.price) : "")}
@@ -183,7 +220,33 @@ function activeDeals() {
 }
 
 function sentDeals() {
-  return state.deals.filter((deal) => deal.sent && (state.rep === "all" || deal.rep === state.rep));
+  return state.deals
+    .filter((deal) => deal.sent && (state.rep === "all" || deal.rep === state.rep))
+    .sort((left, right) => String(right.sentAt || right.date || "").localeCompare(String(left.sentAt || left.date || "")));
+}
+
+function toggleSentDeal(id) {
+  const dealId = Number(id);
+  if (state.expandedSent.has(dealId)) state.expandedSent.delete(dealId);
+  else state.expandedSent.add(dealId);
+  renderBoard();
+}
+
+function sentDealRow(deal) {
+  const open = state.expandedSent.has(deal.id);
+  const pushed = prettyDate(deal.sentAt) || "Sent";
+  return `
+    <article class="card sent-deal ${open ? "sent-open" : "collapsed"}" id="deal-${deal.id}">
+      <button class="sent-head" type="button" data-toggle-sent="${deal.id}" aria-expanded="${open ? "true" : "false"}">
+        <span class="sent-copy">
+          <strong>${esc(deal.address)}</strong>
+          <span class="meta">${esc(deal.rep || "Unassigned")} · Sent to TC Docs · ${esc(pushed)}</span>
+        </span>
+        <span class="chevron" aria-hidden="true">${open ? "▾" : "▸"}</span>
+      </button>
+      ${open ? `<div class="sent-body">${dealCard(deal, false, true)}</div>` : ""}
+    </article>
+  `;
 }
 
 function renderBoard() {
@@ -192,15 +255,15 @@ function renderBoard() {
     shell(deal ? `<div class="stack">${dealCard(deal, true)}</div>` : `<p class="empty">This checklist link is not on a deal.</p>`, true);
     return;
   }
-  const deals = activeDeals();
-  const sent = sentDeals();
+  const sentView = state.route.name === "sent";
+  const deals = sentView ? sentDeals() : activeDeals();
   const hidden = new Set(["AE", "DA", "AE & DA", "Devin", "Nadine", "Ryan"]);
   const reps = ["all", ...new Set(state.deals.map((deal) => deal.rep).filter((rep) => rep && !hidden.has(rep)))];
   shell(`
     <div class="page-head">
       <div>
-        <h1>Acquisitions</h1>
-        <p class="sub">Complete the 3 required items on each signed contract before handing off to TC.</p>
+        <h1>${sentView ? "Sent to TC Docs" : "Acquisitions"}</h1>
+        <p class="sub">${sentView ? "Deals already pushed to TC. Open a row to review the file." : "Complete the 3 required items on each signed contract before handing off to TC."}</p>
       </div>
     </div>
     <h2 class="dept">ACQ</h2>
@@ -208,9 +271,8 @@ function renderBoard() {
     <div class="filters">
       <select class="pill" data-rep>${reps.map((rep) => `<option value="${esc(rep)}" ${rep === state.rep ? "selected" : ""}>${rep === "all" ? "All reps" : esc(rep)}</option>`).join("")}</select>
     </div>
-    ${deals.length ? `<div class="stack">${deals.map(dealCard).join("")}</div>` : `<p class="empty">No acquisitions files still need action.</p>`}
-    ${sent.length ? `<details class="more" ${state.showSent ? "open" : ""}><summary>Sent to TC (${sent.length})</summary><div class="stack">${sent.map(dealCard).join("")}</div></details>` : ""}
-    ${state.me?.role === "manager" ? `<details class="more"><summary>Team accounts</summary>
+    ${deals.length ? `<div class="stack">${sentView ? deals.map(sentDealRow).join("") : deals.map(dealCard).join("")}</div>` : `<p class="empty">${sentView ? "No deals have been sent to TC Docs yet." : "No acquisitions files still need action."}</p>`}
+    ${!sentView && state.me?.role === "manager" ? `<details class="more"><summary>Team accounts</summary>
       <form class="form-card" id="account-add">
         <label>Name<input name="name" required /></label>
         <label>Email<input name="email" type="email" required /></label>
@@ -236,6 +298,7 @@ function renderBoard() {
   });
   const focus = document.getElementById(`deal-${state.highlight}`);
   if (focus) focus.scrollIntoView({ block: "center" });
+  showRememberedToast();
 }
 
 function stepCard(deal, step, index, share) {
@@ -312,6 +375,7 @@ async function loadBoard() {
   const { data } = await api("/api/deals");
   state.deals = data.deals;
   state.reps = data.reps;
+  state.boardLoaded = true;
 }
 
 function bindSignIn(prefillEmail = "") {
@@ -335,6 +399,7 @@ function bindSignIn(prefillEmail = "") {
       return;
     }
     state.deals = [];
+    state.boardLoaded = false;
     await render();
   });
   document.getElementById("setup-login")?.addEventListener("click", () => renderRequestLink("setup"));
@@ -342,6 +407,7 @@ function bindSignIn(prefillEmail = "") {
 }
 
 async function renderLock(prefillEmail = "") {
+  clearToasts();
   shell(`
     <form class="form-card" id="account-form">
       <h1>Sign in</h1>
@@ -351,7 +417,7 @@ async function renderLock(prefillEmail = "") {
       <button class="primary" type="submit">Sign in</button>
       <p class="auth-links">
         <button class="linkish" type="button" id="setup-login">First time here? Set up your login</button>
-        <button class="linkish" type="button" id="forgot-password">Forgot password?</button>
+        <button class="auth-link" type="button" id="forgot-password">Forgot Password</button>
       </p>
       <p class="sub" id="account-error"></p>
     </form>
@@ -423,6 +489,7 @@ async function renderTaskSetup(status) {
       return;
     }
     state.deals = [];
+    state.boardLoaded = false;
     await render();
   });
 }
@@ -497,19 +564,27 @@ async function render() {
     }
     if (state.route.name === "share") {
       const { data } = await api(`/api/checklist/${encodeURIComponent(state.route.token)}`);
+      if (data.sent) {
+        state.deals = [];
+        state.boardLoaded = false;
+        location.assign("/#/sent");
+        return;
+      }
       state.deals = [data];
       state.highlight = data.id;
-      state.showSent = !!data.sent;
       renderBoard();
       return;
     }
     const me = await api("/api/me");
     state.me = me.data;
-    if (!state.deals.length) await loadBoard();
+    if (!state.boardLoaded) await loadBoard();
     if (state.route.name === "deal") {
       const match = state.deals.find((item) => String(item.id) === String(state.route.id));
       state.highlight = match?.id || Number(state.route.id);
-      state.showSent = !!match?.sent;
+      if (match?.sent) {
+        location.hash = "#/sent";
+        return;
+      }
     } else {
       state.highlight = null;
     }
@@ -646,8 +721,9 @@ async function markSent(event) {
   const { data } = await api(sentUrl, { method: "POST" });
   state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
   state.highlight = null;
-  renderBoard();
-  toast(handoffNote(data.emailStatus), async () => {
+  state.expandedSent.delete(data.id);
+  const note = handoffNote(data.emailStatus);
+  const undo = async () => {
     const undone = await api(sentUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -655,15 +731,25 @@ async function markSent(event) {
     });
     state.deals = state.deals.map((deal) => deal.id === undone.data.id ? undone.data : deal);
     state.highlight = undone.data.id;
-    render();
+    if (location.pathname.startsWith("/task/")) location.assign("/#/");
+    else render();
     toast("Back on the list");
-  }, data.emailStatus?.sent ? undefined : 10000);
+  };
+  if (share || location.pathname.startsWith("/task/")) {
+    rememberToast(note, data.id, data.emailStatus?.sent ? undefined : 10000);
+    state.deals = [];
+    state.boardLoaded = false;
+    location.assign("/#/");
+    return;
+  }
+  renderBoard();
+  toast(note, undo, data.emailStatus?.sent ? undefined : 10000);
 }
 
 function handoffNote(status) {
-  if (status?.sent) return `Pushed to TC — handoff email sent to ${status.to}`;
-  if (status?.reason) return `Pushed to TC — ${status.reason}`;
-  return "Pushed to TC";
+  if (status?.sent) return `Sent to TC Docs — handoff email sent to ${status.to}`;
+  if (status?.reason) return `Sent to TC Docs — ${status.reason}`;
+  return "Sent to TC Docs";
 }
 
 async function boot() {

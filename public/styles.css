@@ -49,8 +49,9 @@ button { cursor: pointer; }
 }
 .brand { display: flex; align-items: center; gap: 0.7rem; font-weight: 650; letter-spacing: -0.02em; }
 .brand img { height: 2rem; width: auto; display: block; }
-.nav { display: flex; gap: 1.15rem; color: var(--muted-foreground); font-size: 0.92rem; }
+.nav { display: flex; gap: 1.15rem; color: var(--muted-foreground); font-size: 0.92rem; align-items: center; }
 .nav a.active, .nav a:hover { color: var(--foreground); }
+.nav a.active { color: var(--dept-acq); }
 
 .wrap { padding: 2.25rem 0 4rem; }
 .page-head, .row { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-end; }
@@ -146,6 +147,28 @@ label { display: grid; gap: 0.35rem; font-size: 0.92rem; }
 }
 .form-card input[readonly] { color: var(--muted-foreground); }
 .auth-links { display: flex; flex-wrap: wrap; gap: 0.85rem 1.1rem; margin: 0; }
+.auth-link { background: none; border: 0; color: var(--dept-acq); padding: 0; font-size: 0.92rem; font-weight: 650; }
+.auth-link:hover { color: var(--foreground); }
+.sent-deal { padding: 0; overflow: hidden; }
+.sent-deal:hover { transform: none; }
+.sent-head {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.95rem 1.15rem;
+  background: transparent;
+  border: 0;
+  text-align: left;
+}
+.sent-copy { display: grid; gap: 0.15rem; }
+.sent-copy strong { font-size: 1.02rem; }
+.chevron { color: var(--dept-acq); font-size: 1.05rem; }
+.sent-body { padding: 0 1.15rem 1.15rem; }
+.sent-deal.sent-open { color: var(--foreground); }
+.sent-body .deal { border: 0; padding: 0; background: transparent; color: var(--foreground); }
+.sent-body .deal:hover { transform: none; }
 .summary { display: grid; gap: 0.8rem; margin-bottom: 0.9rem; }
 .steps { display: grid; gap: 0.75rem; }
 .step h2 { margin: 0 0 0.35rem; font-size: 1.05rem; display: flex; justify-content: space-between; align-items: center; }
@@ -190,5 +213,5 @@ label { display: grid; gap: 0.35rem; font-size: 0.92rem; }
 .task-list { display: grid; gap: 0.7rem; }
 @media (max-width: 900px) {
   .page-head, .banner, .card-foot { flex-direction: column; align-items: flex-start; }
-  .nav { gap: 0.7rem; font-size: 0.82rem; }
+  .nav { gap: 0.7rem; font-size: 0.82rem; flex-wrap: wrap; justify-content: flex-end; }
 }
