@@ -153,15 +153,16 @@ assert(pontiacLink.ok && (await pontiacLink.json()).steps.find((step) => step.ke
 const photosEarly = await fetch(`${base}/api/deals/${createdBody.id}/tasks/${photos.id}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ answer: "no" }),
+  body: JSON.stringify({}),
 });
-assert(photosEarly.status === 422, "photos No still needs Did you ask?");
-const photosDone = await fetch(`${base}/api/deals/${createdBody.id}/tasks/${photos.id}/submit`, {
+const photosEarlyBody = await photosEarly.json();
+assert(photosEarly.status === 422 && /Pick a scheduled photo date or paste a photos link/.test(photosEarlyBody.missing?.[0]?.message || ""), "photos no longer requires Yes/No or Did you ask");
+const photosLink = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ answer: "no", asked: "yes" }),
+  body: JSON.stringify({ photosUrl: "https://photos.example.com/pontiac" }),
 });
-assert(photosDone.ok && (await photosDone.json()).deal.steps.find((step) => step.key === "acq.photos").done, "photos clears after Did you ask");
+assert(photosLink.ok && (await photosLink.json()).steps.find((step) => step.key === "acq.photos").done, "an existing photos link completes the Photos step");
 const houseDone = await fetch(`${base}/api/deals/${createdBody.id}/tasks/${house.id}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -182,12 +183,12 @@ const formatted = formatHandoffEmail({
   price: 55000,
   arvSheetUrl: "https://docs.google.com/spreadsheets/d/pontiac-arv",
   steps: [
-    { key: "acq.photos", values: { answer: "no", asked: "yes" } },
+    { key: "acq.photos", values: { datetime: "2026-12-29T10:00" } },
     { key: "acq.openhouse", values: { answer: "yes", datetime: "2026-12-20T15:30" } },
   ],
 });
 assert(formatted.subject === "TC Handoff: 419 W Pontiac St (Andrew)", "handoff subject names the property and rep");
-assert(formatted.text.includes("ARV sheet: https://docs.google.com/spreadsheets/d/pontiac-arv") && formatted.text.includes("Did you ask? Yes") && formatted.html.includes("Open this deal in LTD Process"), "handoff email includes the checklist and desk link");
+assert(formatted.text.includes("ARV sheet: https://docs.google.com/spreadsheets/d/pontiac-arv") && formatted.text.includes("Photos: 2026-12-29 10:00") && formatted.html.includes("Open this deal in LTD Process"), "handoff email includes the checklist and desk link");
 assert(!formatted.text.includes("Seller email:"), "blank handoff fields are omitted");
 assert(!formatted.text.includes("Additional Notes:"), "blank additional notes stay out of the handoff email");
 const notedMail = formatHandoffEmail({
@@ -211,10 +212,10 @@ await fetch(`${base}/api/deals/${mockedBody.id}/links`, {
 });
 const mockPhotos = mockedBody.steps.find((step) => step.key === "acq.photos");
 const mockHouse = mockedBody.steps.find((step) => step.key === "acq.openhouse");
-await fetch(`${base}/api/deals/${mockedBody.id}/tasks/${mockPhotos.id}/submit`, {
+await fetch(`${base}/api/deals/${mockedBody.id}/links`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ answer: "no", asked: "yes" }),
+  body: JSON.stringify({ photosUrl: "https://photos.example.com/mock" }),
 });
 await fetch(`${base}/api/deals/${mockedBody.id}/tasks/${mockHouse.id}/submit`, {
   method: "POST",
@@ -273,10 +274,10 @@ await fetch(`${base}/api/deals/${cachedBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/cache-arv" }),
 });
-await fetch(`${base}/api/deals/${cachedBody.id}/tasks/${cachedBody.steps.find((step) => step.key === "acq.photos").id}/submit`, {
+await fetch(`${base}/api/deals/${cachedBody.id}/links`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ answer: "no", asked: "yes" }),
+  body: JSON.stringify({ photosUrl: "https://photos.example.com/cache" }),
 });
 await fetch(`${base}/api/deals/${cachedBody.id}/tasks/${cachedBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
   method: "POST",
@@ -299,10 +300,10 @@ await fetch(`${base}/api/deals/${explicitBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/from-arv" }),
 });
-await fetch(`${base}/api/deals/${explicitBody.id}/tasks/${explicitBody.steps.find((step) => step.key === "acq.photos").id}/submit`, {
+await fetch(`${base}/api/deals/${explicitBody.id}/links`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ answer: "no", asked: "yes" }),
+  body: JSON.stringify({ photosUrl: "https://photos.example.com/from" }),
 });
 await fetch(`${base}/api/deals/${explicitBody.id}/tasks/${explicitBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
   method: "POST",
@@ -829,10 +830,10 @@ await fetch(`${base}/api/deals/${notesDealBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/notes-arv" }),
 });
-await fetch(`${base}/api/deals/${notesDealBody.id}/tasks/${notesDealBody.steps.find((step) => step.key === "acq.photos").id}/submit`, {
+await fetch(`${base}/api/deals/${notesDealBody.id}/links`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ answer: "no", asked: "yes" }),
+  body: JSON.stringify({ photosUrl: "https://photos.example.com/notes" }),
 });
 await fetch(`${base}/api/deals/${notesDealBody.id}/tasks/${notesDealBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
   method: "POST",
@@ -863,9 +864,11 @@ assert(!appSource.includes("Create manager account") && !appSource.includes("set
 assert(appSource.includes("Create your LTD Process login") && appSource.includes("First time here? Set up your login") && appSource.includes("Forgot Password"), "the desk offers first-time setup and password reset");
 assert(appSource.includes("Sent to TC Docs") && appSource.includes("sent-deal") && appSource.includes("collapsed"), "pushed deals move into a collapsed Sent to TC Docs tab");
 assert(appSource.includes("Additional Notes") && appSource.includes("arv-warning"), "the checklist shows additional notes and an ARV share warning");
-assert(appSource.includes("Pick an available day") && appSource.includes("Change time") && appSource.includes("Refresh schedule"), "the photos step uses Nathan's live schedule picker");
+assert(appSource.includes("Pick scheduled date") && appSource.includes("Change date") && appSource.includes("Invite sent") && appSource.includes("Clear"), "the photos step uses a scheduled-date calendar");
+assert(appSource.includes("photo-calendar") && appSource.includes("Sun") && appSource.includes("/api/nathan-availability?days=14&dealId="), "the photos calendar loads Nathan's live availability");
+assert(!appSource.includes("Photos Scheduled?") && appSource.includes('if (step.key === "acq.photos")'), "photos no longer shows Yes/No or Did you ask");
 assert(appSource.includes("deals.map((deal) => dealCard(deal))"), "the acquisitions board renders each deal card with its address header");
-assert(!appSource.includes('step.key === "acq.photos" ? "Photos Scheduled?"') || appSource.includes("photoScheduleBlock"), "photos Yes no longer depends on the old datetime-local field");
+assert(appSource.includes("photoScheduleBlock") && appSource.includes("Open House Scheduled?"), "open house still uses the Yes/No schedule flow");
 assert(appSource.includes("function activeDeals()") && appSource.includes("!deal.sent"), "the active acquisitions list hides deals already sent to TC");
 assert(appSource.includes("location.assign(\"/\")") || appSource.includes('location.assign("/#/")'), "pushing from a task link returns the rep to the main screen");
 assert(appSource.includes("await render()") && appSource.includes("location.pathname"), "sign-in returns to the checklist path the rep opened");
@@ -957,12 +960,13 @@ const photoStep = missingCalBody.steps.find((step) => step.key === "acq.photos")
 const bookedPhoto = await fetch(`${base}/api/deals/${missingCalBody.id}/tasks/${photoStep.id}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ answer: "yes", photoSlotStartIso: firstSlot.startIso, datetime: firstSlot.startIso }),
+  body: JSON.stringify({ photoSlotStartIso: firstSlot.startIso, datetime: firstSlot.startIso }),
 });
 const bookedPhotoBody = await bookedPhoto.json();
 assert(bookedPhoto.ok && bookedPhotoBody.deal.photoCalendarEventId === "evt-photo-1" && bookedPhotoBody.deal.photoSlotStartIso === firstSlot.startIso, "booking success persists the event id and slot");
+assert(bookedPhotoBody.deal.steps.find((step) => step.key === "acq.photos").done, "a booked photo slot completes the Photos step");
 assert(bookedPhotoBody.deal.steps.find((step) => step.key === "acq.photos").values.datetime, "booking stores the checklist photos date and time");
-assert(bookCalls.length === 1 && bookCalls[0].address === "18 Calendar Ave" && bookCalls[0].repName === "Andrew", "the first photos Yes books a 60-minute shoot");
+assert(bookCalls.length === 1 && bookCalls[0].address === "18 Calendar Ave" && bookCalls[0].repName === "Andrew", "picking a scheduled time books a 60-minute shoot");
 
 const excludeAvail = await fetch(`${base}/api/nathan-availability?days=14&dealId=${missingCalBody.id}`);
 assert(excludeAvail.ok && lastBusyUrl.includes("excludeEventId=evt-photo-1"), "excludeEventId is passed when the deal already has an event");
@@ -983,7 +987,7 @@ assert(bookCalls.length === booksBeforeNotes, "editing notes or ARV without chan
 const sameTime = await fetch(`${base}/api/deals/${missingCalBody.id}/tasks/${photoStep.id}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ answer: "yes", photoSlotStartIso: firstSlot.startIso, datetime: firstSlot.startIso }),
+  body: JSON.stringify({ photoSlotStartIso: firstSlot.startIso, datetime: firstSlot.startIso }),
 });
 assert(sameTime.ok && bookCalls.length === booksBeforeNotes, "saving the same booked photo time does not send another invite");
 
@@ -992,7 +996,7 @@ const secondSlot = liveAvailBody.days[0].slots[1] || liveAvailBody.days[1].slots
 const conflict = await fetch(`${base}/api/deals/${missingCalBody.id}/tasks/${photoStep.id}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ answer: "yes", photoSlotStartIso: secondSlot.startIso, datetime: secondSlot.startIso }),
+  body: JSON.stringify({ photoSlotStartIso: secondSlot.startIso, datetime: secondSlot.startIso }),
 });
 const conflictBody = await conflict.json();
 const afterConflict = await fetch(`${base}/api/deals/${missingCalBody.id}`).then((res) => res.json());
@@ -1003,7 +1007,7 @@ nextBook = { ok: true, eventId: "evt-photo-2", invited: ["nathan@example.com"] }
 const checklistBook = await fetch(`${base}/api/checklist/${missingCalBody.repToken}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ step: "acq.photos", answer: "yes", photoSlotStartIso: secondSlot.startIso, datetime: secondSlot.startIso }),
+  body: JSON.stringify({ step: "acq.photos", photoSlotStartIso: secondSlot.startIso, datetime: secondSlot.startIso }),
 });
 const checklistBookBody = await checklistBook.json();
 assert(checklistBook.ok && checklistBookBody.deal.photoCalendarEventId === "evt-photo-2" && checklistBookBody.deal.photoSlotStartIso === secondSlot.startIso, "checklist submit books the same way as the deal photo step");
@@ -1011,11 +1015,31 @@ assert(checklistBook.ok && checklistBookBody.deal.photoCalendarEventId === "evt-
 const cancelPhoto = await fetch(`${base}/api/deals/${missingCalBody.id}/tasks/${photoStep.id}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ answer: "no", asked: "yes" }),
+  body: JSON.stringify({ clear: true }),
 });
 const cancelPhotoBody = await cancelPhoto.json();
-assert(cancelPhoto.ok && cancelCalls.some((call) => call.eventId === "evt-photo-2"), "switching Photos to No cancels the calendar event");
-assert(!cancelPhotoBody.deal.photoCalendarEventId && !cancelPhotoBody.deal.photoSlotStartIso, "switching Photos to No clears the stored event id and slot");
+assert(cancelCalls.some((call) => call.eventId === "evt-photo-2"), "Clear cancels the calendar event");
+assert(!cancelPhotoBody.deal.photoCalendarEventId && !cancelPhotoBody.deal.photoSlotStartIso, "Clear clears the stored event id and slot");
+assert(!cancelPhotoBody.deal.steps.find((step) => step.key === "acq.photos").done, "Clear reopens Photos when no photos link is saved");
+
+const legacyDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "22 Legacy Photo St", hbsName: "Andrew", purchasePrice: "38000", dateUc: "2026-12-17" }),
+});
+const legacyBody = await legacyDeal.json();
+await run(
+  "UPDATE tasks SET gate_json = ?, status = 'complete' WHERE deal_id = ? AND template_key = 'acq.photos'",
+  [JSON.stringify({ answer: "no", asked: "yes" }), legacyBody.id],
+);
+const legacyView = await fetch(`${base}/api/deals/${legacyBody.id}`).then((res) => res.json());
+assert(legacyView.steps.find((step) => step.key === "acq.photos").done, "existing saved Yes/No photo answers still count as complete");
+await run(
+  "UPDATE tasks SET gate_json = ?, status = 'complete' WHERE deal_id = ? AND template_key = 'acq.photos'",
+  [JSON.stringify({ answer: "yes", datetime: "2026-12-30T14:00" }), legacyBody.id],
+);
+const legacyYes = await fetch(`${base}/api/deals/${legacyBody.id}`).then((res) => res.json());
+assert(legacyYes.steps.find((step) => step.key === "acq.photos").done && /Dec 30/.test(legacyYes.photoSlotLabel || ""), "existing saved photo date and time still count as complete");
 
 globalThis.fetch = calendarFetch;
 delete process.env.NATHAN_CALENDAR_BRIDGE_URL;

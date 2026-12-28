@@ -131,19 +131,22 @@ function shell(body, share = false, signedIn = true) {
     if (!values.datetime) return;
     await saveStep(input.dataset.deal, input.dataset.when, input.dataset.key, values, null, input.dataset.share === "1");
   }));
+  document.querySelectorAll("[data-photo-open]").forEach((button) => button.addEventListener("click", () => openPhotoCalendar(Number(button.dataset.photoOpen || button.dataset.deal))));
   document.querySelectorAll("[data-photo-day]").forEach((button) => button.addEventListener("click", () => {
+    if (button.disabled) return;
     const dealId = Number(button.dataset.deal);
-    state.photoPick[dealId] = { ...(state.photoPick[dealId] || {}), selectedDate: button.dataset.photoDay, changing: true };
+    state.photoPick[dealId] = { ...(state.photoPick[dealId] || {}), selectedDate: button.dataset.photoDay, open: true };
     renderBoard();
   }));
   document.querySelectorAll("[data-photo-slot]").forEach((button) => button.addEventListener("click", () => pickPhotoSlot(button)));
-  document.querySelectorAll("[data-photo-refresh]").forEach((button) => button.addEventListener("click", () => loadPhotoAvailability(Number(button.dataset.photoRefresh || button.dataset.deal), true)));
-  document.querySelectorAll("[data-photo-change]").forEach((button) => button.addEventListener("click", () => {
-    const dealId = Number(button.dataset.photoChange || button.dataset.deal);
-    state.photoPick[dealId] = { ...(state.photoPick[dealId] || {}), changing: true, warning: "" };
+  document.querySelectorAll("[data-photo-month]").forEach((button) => button.addEventListener("click", () => {
+    const dealId = Number(button.dataset.deal);
+    const current = photoPickState(dealId);
+    const next = shiftMonth(current.monthYear, current.monthIndex, Number(button.dataset.photoMonth));
+    state.photoPick[dealId] = { ...current, monthYear: next.year, monthIndex: next.month, open: true };
     renderBoard();
-    loadPhotoAvailability(dealId, true);
   }));
+  document.querySelectorAll("[data-photo-clear]").forEach((button) => button.addEventListener("click", () => clearPhotoDate(button)));
   document.querySelectorAll("[data-link]").forEach((input) => {
     input.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") return;
@@ -333,7 +336,16 @@ function stepCard(deal, step, index, share) {
       </section>
     `;
   }
-  const title = step.key === "acq.photos" ? "Photos Scheduled?" : "Open House Scheduled?";
+  if (step.key === "acq.photos") {
+    return `
+      <section class="step">
+        <h2><span><i class="num">${index + 1}</i>Photos</span>${step.done ? `<span class="check">Complete</span>` : ""}</h2>
+        ${photoScheduleBlock(deal, step, share)}
+        ${linkField(deal, "photos", deal.photosUrl || step.url, "Photos link (optional)", "Open Photos", share)}
+      </section>
+    `;
+  }
+  const title = "Open House Scheduled?";
   return `
     <section class="step">
       <h2><span><i class="num">${index + 1}</i>${title}</span>${step.done ? `<span class="check">Complete</span>` : ""}</h2>
@@ -341,13 +353,11 @@ function stepCard(deal, step, index, share) {
         <button class="toggle ${yes ? "on-yes" : ""}" type="button" data-choice="yes" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Yes</button>
         <button class="toggle ${no ? "on-no" : ""}" type="button" data-choice="no" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">No</button>
       </div>
-      ${yes && step.key === "acq.photos" ? photoScheduleBlock(deal, step, share) : ""}
-      ${yes && step.key !== "acq.photos" ? `<label>Date and time<input data-when="${step.id}" data-deal="${deal.id}" data-key="${step.key}" data-share="${share ? "1" : ""}" type="datetime-local" value="${esc(step.values.datetime)}" /></label>` : ""}
+      ${yes ? `<label>Date and time<input data-when="${step.id}" data-deal="${deal.id}" data-key="${step.key}" data-share="${share ? "1" : ""}" type="datetime-local" value="${esc(step.values.datetime)}" /></label>` : ""}
       ${no ? `<p class="sub">Did you ask?</p><div class="toggles">
         <button class="toggle ${step.values.asked === "yes" ? "on-yes" : ""}" type="button" data-choice="asked-yes" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Yes</button>
         <button class="toggle ${step.values.asked === "no" ? "on-no" : ""}" type="button" data-choice="asked-no" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">No</button>
       </div>` : ""}
-      ${step.key === "acq.photos" ? linkField(deal, "photos", deal.photosUrl || step.url, "Photos link (optional)", "Open Photos", share) : ""}
     </section>
   `;
 }
@@ -356,51 +366,142 @@ function photoPickState(dealId) {
   return state.photoPick[dealId] || {};
 }
 
+function photoBooked(deal, step) {
+  return !!(deal.photoSlotStartIso || deal.photoCalendarEventId || step?.values?.datetime);
+}
+
 function photoScheduleBlock(deal, step, share) {
   const pick = photoPickState(deal.id);
-  const booked = !!(deal.photoSlotStartIso && deal.photoCalendarEventId);
-  const changing = pick.changing || !booked;
+  const booked = photoBooked(deal, step);
   const warning = pick.warning ? `<p class="warn" id="photo-slot-warning">${esc(pick.warning)}</p>` : "";
-  if (!changing && booked) {
+  if (booked && !pick.open) {
+    const label = deal.photoSlotLabel || formatBookedLabel(step.values.datetime) || "Photo date scheduled";
     return `
       <div class="photo-booked">
-        <span class="photo-badge">${esc(deal.photoSlotLabel || "Photo shoot booked")}</span>
-        <span class="photo-invite">Calendar invite sent to Nathan</span>
-        <button class="ghost" type="button" data-photo-change="${deal.id}" data-deal="${deal.id}">Change time</button>
+        <span class="photo-when">${esc(label)}</span>
+        ${deal.photoCalendarEventId ? `<span class="photo-invite">Invite sent</span>` : ""}
+        <button class="ghost" type="button" data-photo-open="${deal.id}" data-deal="${deal.id}">Change date</button>
+        <button class="linkish photo-clear" type="button" data-photo-clear="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Clear</button>
       </div>
       ${warning}
     `;
   }
+  if (!pick.open) {
+    return `
+      <button class="photo-pick" type="button" data-photo-open="${deal.id}" data-deal="${deal.id}">Pick scheduled date</button>
+      ${warning}
+    `;
+  }
+  return `${photoCalendar(deal, step, share)}${warning}`;
+}
+
+function etToday() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Indiana/Indianapolis" }).format(new Date());
+}
+
+function shiftMonth(year, month, delta) {
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1 + delta, 1));
+  return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1 };
+}
+
+function monthTitle(year, month) {
+  return new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 1)));
+}
+
+function formatBookedLabel(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const local = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})$/);
+  if (local) {
+    const stamp = new Date(Date.UTC(Number(local[1]), Number(local[2]) - 1, Number(local[3]), 12, 0, 0));
+    const day = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }).format(stamp);
+    const hour = Number(local[4]);
+    const minute = local[5];
+    const suffix = hour >= 12 ? "PM" : "AM";
+    const hour12 = ((hour + 11) % 12) + 1;
+    return `${day} · ${hour12}:${minute} ${suffix} ET`;
+  }
+  const instant = new Date(text);
+  if (Number.isNaN(instant.getTime())) return text.replace("T", " ");
+  const day = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "America/Indiana/Indianapolis" }).format(instant);
+  const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: "America/Indiana/Indianapolis" }).format(instant);
+  return `${day} · ${time} ET`;
+}
+
+function addEtDays(dateStr, days) {
+  const [year, month, day] = dateStr.split("-").map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day + days, 12, 0, 0));
+  return `${utc.getUTCFullYear()}-${String(utc.getUTCMonth() + 1).padStart(2, "0")}-${String(utc.getUTCDate()).padStart(2, "0")}`;
+}
+
+function photoWindow() {
+  const today = etToday();
+  return { start: today, end: addEtDays(today, 13), today };
+}
+
+function photoCalendar(deal, step, share) {
+  const pick = photoPickState(deal.id);
   const days = pick.days || [];
-  const selected = pick.selectedDate || days[0]?.date || "";
-  const day = days.find((item) => item.date === selected) || days[0];
-  const loading = pick.loading ? `<p class="sub">Loading Nathan's live schedule…</p>` : "";
+  const byDate = new Map(days.map((item) => [item.date, item]));
+  const window = photoWindow();
+  const selected = pick.selectedDate || "";
+  const day = selected ? byDate.get(selected) : null;
+  const year = pick.monthYear || Number((selected || window.today).slice(0, 4));
+  const month = pick.monthIndex || Number((selected || window.today).slice(5, 7));
+  const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+  const lastDate = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const prev = shiftMonth(year, month, -1);
+  const next = shiftMonth(year, month, 1);
+  const prevKey = `${prev.year}-${String(prev.month).padStart(2, "0")}`;
+  const nextKey = `${next.year}-${String(next.month).padStart(2, "0")}`;
+  const startMonth = window.start.slice(0, 7);
+  const endMonth = window.end.slice(0, 7);
+  const cells = [];
+  for (let i = 0; i < firstWeekday; i += 1) cells.push(`<span class="photo-cal-empty"></span>`);
+  for (let dateNum = 1; dateNum <= lastDate; dateNum += 1) {
+    const date = `${year}-${String(month).padStart(2, "0")}-${String(dateNum).padStart(2, "0")}`;
+    const open = byDate.has(date);
+    const inWindow = date >= window.start && date <= window.end;
+    const disabled = !open || !inWindow || date < window.today;
+    cells.push(`<button class="photo-cal-day ${open && !disabled ? "open" : ""} ${date === selected ? "active" : ""}" type="button" data-photo-day="${esc(date)}" data-deal="${deal.id}" ${disabled ? "disabled" : ""}>${dateNum}</button>`);
+  }
+  const loading = pick.loading ? `<p class="sub">Loading Nathan's schedule…</p>` : "";
   const error = pick.error ? `<p class="warn">${esc(pick.error)}</p>` : "";
   const empty = !pick.loading && !pick.error && !days.length ? `<p class="sub">No open photo times in the next 14 days.</p>` : "";
   return `
-    <div class="photo-picker" data-photo-picker="${deal.id}">
-      <p class="sub">Pick an available day</p>
-      <div class="photo-days">
-        ${days.map((item) => `<button class="pill ${item.date === selected ? "active" : ""}" type="button" data-photo-day="${esc(item.date)}" data-deal="${deal.id}">${esc(item.label)}</button>`).join("")}
+    <div class="photo-calendar" data-photo-picker="${deal.id}">
+      <div class="photo-cal-head">
+        <button class="ghost photo-cal-nav" type="button" data-photo-month="-1" data-deal="${deal.id}" ${prevKey < startMonth ? "disabled" : ""} aria-label="Previous month">‹</button>
+        <strong>${esc(monthTitle(year, month))}</strong>
+        <button class="ghost photo-cal-nav" type="button" data-photo-month="1" data-deal="${deal.id}" ${nextKey > endMonth ? "disabled" : ""} aria-label="Next month">›</button>
       </div>
-      <p class="sub">Pick an available time (60-min shoot, ET)</p>
-      <div class="photo-times">
-        ${(day?.slots || []).map((slot) => `<button class="toggle" type="button" data-photo-slot="${esc(slot.startIso)}" data-end="${esc(slot.endIso)}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">${esc(slot.label)}</button>`).join("")}
-      </div>
-      <button class="linkish photo-refresh" type="button" data-photo-refresh="${deal.id}" data-deal="${deal.id}">Refresh schedule</button>
-      ${loading}${error}${empty}${warning}
+      <div class="photo-cal-week">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((name) => `<span>${name}</span>`).join("")}</div>
+      <div class="photo-cal-grid">${cells.join("")}</div>
+      ${selected && day ? `<div class="photo-times">${(day.slots || []).map((slot) => `<button class="photo-chip" type="button" data-photo-slot="${esc(slot.startIso)}" data-end="${esc(slot.endIso)}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">${esc(slot.label)}</button>`).join("")}</div>` : ""}
+      ${loading}${error}${empty}
     </div>
   `;
 }
 
 function queuePhotoAvailability() {
   for (const deal of state.deals) {
-    const photos = deal.steps?.find((step) => step.key === "acq.photos");
-    if (!photos || photos.values.answer !== "yes") continue;
-    const booked = !!(deal.photoSlotStartIso && deal.photoCalendarEventId);
-    const changing = photoPickState(deal.id).changing || !booked;
-    if (changing) loadPhotoAvailability(deal.id);
+    if (photoPickState(deal.id).open) loadPhotoAvailability(deal.id);
   }
+}
+
+function openPhotoCalendar(dealId) {
+  const current = photoPickState(dealId);
+  const today = etToday();
+  state.photoPick[dealId] = {
+    ...current,
+    open: true,
+    warning: "",
+    monthYear: current.monthYear || Number(today.slice(0, 4)),
+    monthIndex: current.monthIndex || Number(today.slice(5, 7)),
+  };
+  state.highlight = dealId;
+  renderBoard();
+  loadPhotoAvailability(dealId, true);
 }
 
 async function loadPhotoAvailability(dealId, force = false) {
@@ -408,20 +509,30 @@ async function loadPhotoAvailability(dealId, force = false) {
   if (state.photoLoading.has(dealId)) return;
   if (!force && (current.days || current.error) && !current.loading) return;
   state.photoLoading.add(dealId);
-  state.photoPick[dealId] = { ...current, loading: true, error: "", changing: true };
+  state.photoPick[dealId] = { ...current, loading: true, error: "", open: true };
   renderBoard();
   try {
     const { data } = await api(`/api/nathan-availability?days=14&dealId=${encodeURIComponent(dealId)}`);
     const days = data.days || [];
-    const selectedDate = days.some((day) => day.date === current.selectedDate) ? current.selectedDate : (days[0]?.date || "");
-    state.photoPick[dealId] = { ...photoPickState(dealId), loading: false, days, selectedDate, error: "", changing: true };
+    const selectedDate = days.some((day) => day.date === current.selectedDate) ? current.selectedDate : "";
+    const focus = selectedDate || days[0]?.date || etToday();
+    state.photoPick[dealId] = {
+      ...photoPickState(dealId),
+      loading: false,
+      days,
+      selectedDate,
+      error: "",
+      open: true,
+      monthYear: photoPickState(dealId).monthYear || Number(focus.slice(0, 4)),
+      monthIndex: photoPickState(dealId).monthIndex || Number(focus.slice(5, 7)),
+    };
   } catch (error) {
     state.photoPick[dealId] = {
       ...photoPickState(dealId),
       loading: false,
       days: [],
       error: error.message || "Could not load Nathan's live schedule right now. Please try refreshing.",
-      changing: true,
+      open: true,
     };
   } finally {
     state.photoLoading.delete(dealId);
@@ -431,11 +542,14 @@ async function loadPhotoAvailability(dealId, force = false) {
 
 async function pickPhotoSlot(button) {
   const dealId = button.dataset.deal;
-  const values = stepValues(button.dataset.step);
-  values.answer = "yes";
-  values.photoSlotStartIso = button.dataset.photoSlot;
-  values.datetime = button.dataset.photoSlot;
-  await saveStep(dealId, button.dataset.step, "acq.photos", values, null, button.dataset.share === "1");
+  await saveStep(dealId, button.dataset.step, "acq.photos", {
+    photoSlotStartIso: button.dataset.photoSlot,
+    datetime: button.dataset.photoSlot,
+  }, null, button.dataset.share === "1");
+}
+
+async function clearPhotoDate(button) {
+  await saveStep(button.dataset.deal, button.dataset.step, "acq.photos", { clear: true }, null, button.dataset.share === "1");
 }
 
 function safeLink(value) {
@@ -735,10 +849,10 @@ async function saveStep(dealId, stepId, key, values, file, share) {
       state.deal = data.deal;
       state.deals = state.deals.map((deal) => deal.id === data.deal.id ? data.deal : deal);
       if (!state.deals.some((deal) => deal.id === data.deal.id)) state.deals.unshift(data.deal);
-      if (key === "acq.photos" && data.deal.photoCalendarEventId) {
-        state.photoPick[data.deal.id] = { changing: false, warning: "" };
+      if (key === "acq.photos" && (data.deal.photoCalendarEventId || data.deal.photoSlotStartIso)) {
+        state.photoPick[data.deal.id] = { open: false, warning: "" };
       }
-      if (key === "acq.photos" && values.answer === "no") {
+      if (key === "acq.photos" && values.clear) {
         delete state.photoPick[data.deal.id];
       }
     }
@@ -747,7 +861,7 @@ async function saveStep(dealId, stepId, key, values, file, share) {
     if (error.status === 409 && (error.code === "slot_unavailable" || /no longer open/.test(error.message))) {
       state.photoPick[Number(dealId)] = {
         ...(state.photoPick[Number(dealId)] || {}),
-        changing: true,
+        open: true,
         warning: error.message || "That time is no longer open on Nathan's schedule. Please pick another open time.",
       };
       await loadPhotoAvailability(Number(dealId), true);
@@ -773,19 +887,6 @@ async function onChoice(event) {
   if (choice === "asked-yes" || choice === "asked-no") {
     values.answer = "no";
     values.asked = choice === "asked-yes" ? "yes" : "no";
-  }
-  if (values.answer === "yes" && button.dataset.key === "acq.photos") {
-    const deal = state.deals.find((item) => String(item.id) === String(button.dataset.deal));
-    const booked = !!(deal?.photoSlotStartIso && deal?.photoCalendarEventId);
-    state.deals = state.deals.map((item) => String(item.id) !== String(button.dataset.deal) ? item : {
-      ...item,
-      steps: item.steps.map((step) => String(step.id) === String(button.dataset.step) ? { ...step, values } : step),
-    });
-    state.photoPick[Number(button.dataset.deal)] = { ...(state.photoPick[Number(button.dataset.deal)] || {}), changing: !booked, warning: "" };
-    state.highlight = Number(button.dataset.deal);
-    renderBoard();
-    if (!booked) loadPhotoAvailability(Number(button.dataset.deal), true);
-    return;
   }
   if (values.answer === "yes") {
     const input = document.querySelector(`[data-when="${button.dataset.step}"]`);

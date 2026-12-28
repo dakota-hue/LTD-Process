@@ -33,6 +33,15 @@ function when(value) {
 
 function stepLine(step, kind) {
   if (!step) return "";
+  if (kind === "photos") {
+    if (step.values?.datetime) return when(step.values.datetime);
+    if (step.values?.answer === "yes") return step.values.datetime ? when(step.values.datetime) : "Scheduled";
+    if (step.values?.answer === "no") {
+      const asked = step.values.asked === "yes" ? "Yes" : step.values.asked === "no" ? "No" : "";
+      return asked ? `No — Did you ask? ${asked}` : "No";
+    }
+    return "";
+  }
   if (step.values?.answer === "yes") {
     return `Yes${step.values.datetime ? ` — ${when(step.values.datetime)}` : ""}`;
   }
@@ -63,7 +72,7 @@ function rows(deal) {
     ["Additional terms", deal.additionalTerms],
     ["Additional Notes", deal.additionalNotes],
     ["ARV sheet", readHttpUrl(deal.arvSheetUrl)],
-    ["Photos", stepLine(photos, "")],
+    ["Photos", stepLine(photos, "photos")],
     ["Photos link", readHttpUrl(deal.photosUrl)],
     ["Open house", stepLine(house, "")],
   ].filter(([, value]) => String(value || "").trim());
