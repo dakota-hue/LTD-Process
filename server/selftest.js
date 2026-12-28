@@ -892,12 +892,17 @@ assert(appSource.includes("Pick scheduled date") && appSource.includes("Change d
 assert(appSource.includes("photo-calendar") && appSource.includes("Sun") && appSource.includes("/api/nathan-availability?days=14&dealId="), "the photos calendar loads Nathan's live availability");
 assert(!appSource.includes("Photos Scheduled?") && appSource.includes('if (step.key === "acq.photos")'), "photos no longer shows Yes/No or Did you ask");
 assert(appSource.includes("deals.map((deal) => dealCard(deal))"), "the acquisitions board renders each deal card with its address header");
-assert(appSource.includes("Schedule open house") && appSource.includes("calendly.event_scheduled") && appSource.includes("https://calendly.com/ltdpropertygroupfortwayne/dispo-open-house-schedule"), "open house opens the Dispo Calendly schedule");
-assert(appSource.includes("Open in new tab") && appSource.includes("Asked seller, not scheduled yet") && appSource.includes("hide_gdpr_banner"), "open house keeps a new-tab link and a tidy asked-seller fallback");
+assert(appSource.includes("Schedule open house") && appSource.includes("/api/open-house-availability?days=30&dealId=") && !appSource.includes("calendly.com"), "open house opens Kane's in-app calendar");
+assert(!appSource.includes("house-frame") && !appSource.includes("calendly.event_scheduled"), "the Calendly embed is removed");
+assert(appSource.includes("Asked seller, not scheduled yet") && appSource.includes("Invite sent to Kane"), "open house keeps the asked-seller fallback and Kane invite status");
+assert(appSource.includes("Holiday:") && appSource.includes("legend-holiday") && appSource.includes("house-cal-day"), "the open house calendar highlights holidays");
 assert(appSource.includes("Pick scheduled date") && appSource.includes("photo-calendar"), "photos still uses the scheduled-date calendar");
+assert(appSource.includes("Checking link...") && appSource.includes("ARV_AUTOSAVE_MS") && appSource.includes('input.addEventListener("paste"'), "ARV links autosave on paste with a checking status");
+assert(appSource.includes('selected ? " selected"') && appSource.includes('disabled aria-pressed="true"') && appSource.includes("function photoActions") && appSource.includes("function houseActions"), "seller-unavailable buttons lock in place after they are selected");
 assert(appSource.includes("data-photo-close") && appSource.includes("× Close") && appSource.includes("function closePhotoCalendar"), "the photos calendar has an obvious Close control");
 assert(appSource.includes('event.key !== "Escape"') && appSource.includes("closePhotoCalendar()") && appSource.includes("closeOpenHouseModal()"), "Escape closes the photos calendar and open house modal");
 assert(appSource.includes('event.target.classList.contains("photo-modal")') && appSource.includes('event.target.classList.contains("house-modal")'), "clicking outside closes the photos calendar and open house modal");
+assert(appSource.includes("data-house-close") && appSource.includes("function closeOpenHouseModal"), "the open house calendar has an obvious Close control");
 assert(!/function closePhotoCalendar\([\s\S]*?\n\}/.exec(appSource)?.[0].includes("saveStep"), "closing the photos calendar does not save a slot");
 assert(!/function closeOpenHouseModal\([\s\S]*?\n\}/.exec(appSource)?.[0].includes("saveStep"), "closing the open house modal does not save a time");
 assert(appSource.includes("Seller not available for photos") && appSource.includes("No time works? Seller not available for photos"), "photos offers a seller-unavailable fallback on the card and calendar");
@@ -911,6 +916,47 @@ const {
   candidateSlots,
   zonedWallTimeToUtc,
 } = await import("./nathan-calendar.js");
+const {
+  candidateOpenHouseSlots,
+  holidaysForYear,
+  openHouseDaysFromBusy,
+  isOpenHouseWeekday,
+} = await import("./kane-calendar.js");
+const houseNow = new Date("2026-12-28T15:00:00.000Z"); // 10:00 AM ET Monday
+const houseSlots = candidateOpenHouseSlots(houseNow, 30);
+assert(houseSlots.every((slot) => isOpenHouseWeekday(slot.date)), "open house slots are Tuesday and Thursday only");
+assert(houseSlots.every((slot) => ["12:00 PM", "1:00 PM", "2:00 PM", "3:00 PM"].includes(slot.label)), "open house slots stay inside 12:00 PM–4:00 PM ET");
+assert(houseSlots.every((slot) => Date.parse(slot.endIso) - Date.parse(slot.startIso) === 60 * 60 * 1000), "each open house slot lasts 60 minutes");
+assert(houseSlots.every((slot) => slot.date >= "2026-12-28" && slot.date <= "2027-01-26"), "open house availability looks ahead 30 days");
+const holidays2026 = holidaysForYear(2026);
+const holidays2027 = holidaysForYear(2027);
+assert(holidays2026["2026-01-01"] === "New Year's Day" && holidays2026["2026-11-26"] === "Thanksgiving" && holidays2026["2026-11-27"] === "Day After Thanksgiving", "US holidays are computed for 2026");
+assert(holidays2026["2026-12-24"] === "Christmas Eve" && holidays2026["2026-12-25"] === "Christmas Day" && holidays2026["2026-12-31"] === "New Year's Eve", "Christmas Eve, Christmas Day, and New Year's Eve are flagged");
+assert(holidays2027["2027-01-01"] === "New Year's Day" && holidays2027["2027-01-18"] === "MLK Day", "US holidays are computed for 2027");
+assert(holidays2021Observed(), "observed federal dates are included when the holiday falls on a weekend");
+function holidays2021Observed() {
+  const holidays = holidaysForYear(2021);
+  return holidays["2021-06-18"] === "Juneteenth (observed)" && holidays["2021-07-05"] === "Independence Day (observed)" && holidaysForYear(2023)["2023-01-02"] === "New Year's Day (observed)";
+}
+const houseBusy = [{
+  start: houseSlots.find((slot) => slot.date === "2026-12-29")?.startIso,
+  end: houseSlots.find((slot) => slot.date === "2026-12-29")?.endIso,
+}].filter((block) => block.start);
+const houseDaysBuilt = openHouseDaysFromBusy({
+  busy: houseBusy,
+  bookedPerDay: { "2026-12-31": 1 },
+  dbBookedPerDay: { "2026-12-31": 3 },
+  now: houseNow,
+  days: 30,
+});
+const tueHouse = houseDaysBuilt.days.find((day) => day.date === "2026-12-29");
+const thuHouse = houseDaysBuilt.days.find((day) => day.date === "2026-12-31");
+const wedHouse = houseDaysBuilt.days.find((day) => day.date === "2026-12-30");
+assert(wedHouse && wedHouse.slots.length === 0, "non Tuesday/Thursday days have no open house slots");
+assert(tueHouse && !tueHouse.slots.some((slot) => slot.startIso === houseBusy[0]?.start), "a Kane busy block removes the overlapping open house slot");
+assert(thuHouse?.isFull && thuHouse.bookedCount === 3 && thuHouse.slots.length === 0, "max 3 open houses per day uses the higher of bridge and database counts");
+assert(thuHouse?.isHoliday && thuHouse.holidayName === "New Year's Eve", "holidays are flagged on open house days");
+assert(houseDaysBuilt.holidays["2026-12-31"] === "New Year's Eve" && houseDaysBuilt.holidays["2027-01-01"] === "New Year's Day", "the availability payload includes holiday names");
 const fixedNow = new Date("2026-12-28T15:00:00.000Z"); // 10:00 AM ET
 const busyMorning = [{
   start: zonedWallTimeToUtc(2026, 12, 28, 11, 0).toISOString(),
@@ -934,14 +980,23 @@ const missingCalBody = await missingCalDeal.json();
 const missingAvail = await fetch(`${base}/api/nathan-availability?days=14&dealId=${missingCalBody.id}`);
 const missingAvailBody = await missingAvail.json();
 assert(missingAvail.status >= 400 && missingAvailBody.ok === false && missingAvailBody.error === "calendar_unavailable", "missing bridge config returns calendar_unavailable");
+const missingHouseAvail = await fetch(`${base}/api/open-house-availability?days=30&dealId=${missingCalBody.id}`);
+const missingHouseAvailBody = await missingHouseAvail.json();
+assert(missingHouseAvail.status >= 400 && missingHouseAvailBody.ok === false && missingHouseAvailBody.error === "calendar_unavailable", "missing open house bridge config returns calendar_unavailable");
 
 process.env.NATHAN_CALENDAR_BRIDGE_URL = "https://nathan-calendar-bridge.test/exec";
 process.env.NATHAN_CALENDAR_BRIDGE_SECRET = "test-bridge-secret";
 const calendarFetch = globalThis.fetch;
 let lastBusyUrl = "";
+let lastHouseBusyUrl = "";
 let bookCalls = [];
 let cancelCalls = [];
+let houseBookCalls = [];
+let houseCancelCalls = [];
+let houseBusyRemote = [];
+let houseBookedPerDay = {};
 let nextBook = { ok: true, eventId: "evt-photo-1", start: "", end: "", invited: ["nathan@example.com"] };
+let nextHouseBook = { ok: true, eventId: "evt-house-1", start: "", end: "", invited: ["kane@selltoltd.com"] };
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
   if (target.startsWith("https://nathan-calendar-bridge.test/exec")) {
@@ -950,6 +1005,17 @@ globalThis.fetch = async (url, options = {}) => {
       assert(options.redirect === "follow", "busy lookup follows Apps Script redirects");
       const parsed = new URL(target);
       const exclude = parsed.searchParams.get("excludeEventId") || "";
+      if (parsed.searchParams.get("action") === "open_house_busy") {
+        lastHouseBusyUrl = target;
+        return new Response(JSON.stringify({
+          ok: true,
+          timezone: "America/Indiana/Indianapolis",
+          usedFreeBusy: true,
+          maxPerDay: 3,
+          busy: houseBusyRemote,
+          bookedPerDay: houseBookedPerDay,
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
       const busy = exclude === "evt-photo-1" ? [] : busyMorning;
       return new Response(JSON.stringify({
         ok: true,
@@ -961,6 +1027,21 @@ globalThis.fetch = async (url, options = {}) => {
     const payload = JSON.parse(options.body || "{}");
     assert(options.redirect === "follow", "calendar writes follow Apps Script redirects");
     assert(String(options.headers?.["Content-Type"] || options.headers?.get?.("Content-Type") || "").includes("text/plain"), "calendar writes use text/plain JSON");
+    if (payload.action === "open_house_book") {
+      houseBookCalls.push(payload);
+      if (nextHouseBook.ok === false) {
+        return new Response(JSON.stringify(nextHouseBook), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({
+        ...nextHouseBook,
+        start: payload.startIso,
+        end: payload.endIso,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (payload.action === "open_house_cancel") {
+      houseCancelCalls.push(payload);
+      return new Response(JSON.stringify({ ok: true, canceled: true }), { status: 200, headers: { "content-type": "application/json" } });
+    }
     if (payload.action === "book") {
       bookCalls.push(payload);
       if (nextBook.ok === false) {
@@ -1105,15 +1186,99 @@ const houseUnavailableStep = houseUnavailableBody.deal.steps.find((step) => step
 assert(houseUnavailable.ok && houseUnavailableStep.done && houseUnavailableStep.values.sellerUnavailable === "yes", "seller not available for open house completes the Open House step");
 const houseUnavailableMail = formatHandoffEmail(houseUnavailableBody.deal);
 assert(houseUnavailableMail.text.includes("Open house: Seller not available for open house"), "the TC handoff email includes seller not available for open house");
+const liveHouseAvail = await fetch(`${base}/api/open-house-availability?days=30&dealId=${unavailableBody.id}`);
+const liveHouseAvailBody = await liveHouseAvail.json();
+assert(liveHouseAvail.ok && liveHouseAvailBody.ok === true && liveHouseAvailBody.maxPerDay === 3, "open house availability loads Kane's live schedule");
+assert((liveHouseAvailBody.days || []).every((day) => day.date && Array.isArray(day.slots)), "open house availability returns the 30-day calendar");
+assert((liveHouseAvailBody.days || []).filter((day) => (day.slots || []).length).every((day) => {
+  const weekday = new Date(`${day.date}T12:00:00Z`).getUTCDay();
+  return weekday === 2 || weekday === 4;
+}), "live open house availability only opens Tuesday and Thursday");
+assert(lastHouseBusyUrl.includes("action=open_house_busy") && lastHouseBusyUrl.includes("secret="), "open house busy lookup calls the configured bridge URL");
+const andrewHouseAvail = await asUser(andrewCookie, `/api/open-house-availability?days=30&dealId=${kaneDealBody.id}`);
+assert(andrewHouseAvail.status === 403, "a rep cannot load Kane's schedule for another rep's deal");
+const houseSlotsLive = (liveHouseAvailBody.days || []).flatMap((day) => day.slots || []);
+const houseSlot = houseSlotsLive[0];
+const houseSlot2 = houseSlotsLive[1] || houseSlotsLive[0];
+assert(houseSlot?.startIso, "Kane's calendar has at least one open slot");
+nextHouseBook = { ok: true, eventId: "evt-house-rebook", invited: ["kane@selltoltd.com", "andrew@example.com"] };
 const houseRebook = await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailableHouseStep.id}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ answer: "yes", datetime: "2026-12-30T16:00" }),
+  body: JSON.stringify({ openHouseSlotStartIso: houseSlot.startIso, datetime: houseSlot.startIso }),
 });
 const houseRebookBody = await houseRebook.json();
 const houseRebookStep = houseRebookBody.deal.steps.find((step) => step.key === "acq.openhouse");
-assert(houseRebook.ok && houseRebookStep.done && houseRebookStep.values.datetime === "2026-12-30T16:00", "booking an open house later still completes Open House");
+assert(houseRebook.ok && houseRebookStep.done && houseRebookBody.deal.openHouseCalendarEventId === "evt-house-rebook", "booking an open house later still completes Open House");
 assert(!houseRebookStep.values.sellerUnavailable, "booking an open house later clears the seller-unavailable status");
+assert(houseBookCalls.at(-1)?.action === "open_house_book" && houseBookCalls.at(-1)?.address === "19 Unavailable Ave", "picking an open house time books Kane's calendar");
+
+nextHouseBook = { ok: false, error: "slot_unavailable", message: "That time is no longer open on Kane's schedule. Please pick another open time." };
+const houseConflict = await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailableHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: houseSlot2.startIso, datetime: houseSlot2.startIso }),
+});
+const houseConflictBody = await houseConflict.json();
+const afterHouseConflict = await fetch(`${base}/api/deals/${unavailableBody.id}`).then((res) => res.json());
+assert(houseConflict.status === 409 && houseConflictBody.error === "slot_unavailable", "a taken open house slot returns 409 slot_unavailable");
+assert(afterHouseConflict.openHouseCalendarEventId === "evt-house-rebook", "slot_unavailable does not save the conflicting open house time");
+
+nextHouseBook = { ok: false, error: "day_full", message: "That day already has 3 open houses. Please pick another day." };
+const houseFull = await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailableHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: houseSlot2.startIso, datetime: houseSlot2.startIso }),
+});
+const houseFullBody = await houseFull.json();
+const afterHouseFull = await fetch(`${base}/api/deals/${unavailableBody.id}`).then((res) => res.json());
+assert(houseFull.status === 409 && houseFullBody.error === "day_full", "a full open house day returns 409 day_full");
+assert(afterHouseFull.openHouseCalendarEventId === "evt-house-rebook", "day_full does not save the open house time");
+
+const houseCancelBeforeClear = houseCancelCalls.length;
+const clearHouse = await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailableHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ clear: true }),
+});
+const clearHouseBody = await clearHouse.json();
+assert(houseCancelCalls.length === houseCancelBeforeClear + 1 && houseCancelCalls.at(-1).eventId === "evt-house-rebook", "clearing Open House cancels Kane's calendar event");
+assert(!clearHouseBody.deal.openHouseCalendarEventId && !clearHouseBody.deal.openHouseSlotStartIso, "clearing Open House removes the stored event id and slot");
+
+nextHouseBook = { ok: true, eventId: "evt-house-unavail", invited: ["kane@selltoltd.com"] };
+await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailableHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: houseSlot.startIso, datetime: houseSlot.startIso }),
+});
+const houseCancelBeforeUnavailable = houseCancelCalls.length;
+await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailableHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "yes" }),
+});
+assert(houseCancelCalls.length === houseCancelBeforeUnavailable + 1 && houseCancelCalls.at(-1).eventId === "evt-house-unavail", "seller not available for open house cancels an existing Kane booking");
+
+const otherHouseDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "21 Other House Ave", hbsName: "Andrew", purchasePrice: "39000", dateUc: "2026-12-17" }),
+});
+const otherHouseBody = await otherHouseDeal.json();
+nextHouseBook = { ok: true, eventId: "evt-house-other", invited: ["kane@selltoltd.com"] };
+await fetch(`${base}/api/deals/${otherHouseBody.id}/tasks/${otherHouseBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: houseSlot.startIso, datetime: houseSlot.startIso }),
+});
+houseBookedPerDay = { [houseSlot.startIso.slice(0, 10)]: 0 };
+const excludeHouseAvail = await fetch(`${base}/api/open-house-availability?days=30&dealId=${unavailableBody.id}`).then((res) => res.json());
+const excludeHouseDay = (excludeHouseAvail.days || []).find((day) => (day.slots || []).some((slot) => slot.startIso === houseSlot.startIso) || day.bookedCount > 0);
+assert((excludeHouseDay?.bookedCount || 0) >= 1, "database open house bookings count toward the daily max");
+const selfHouseAvail = await fetch(`${base}/api/open-house-availability?days=30&dealId=${otherHouseBody.id}`).then((res) => res.json());
+const selfHouseDay = (selfHouseAvail.days || []).find((day) => day.date === excludeHouseDay?.date);
+assert((selfHouseDay?.bookedCount || 0) < (excludeHouseDay?.bookedCount || 0) || (selfHouseDay?.bookedCount || 0) === 0, "rescheduling excludes the current deal from the daily open house count");
+assert(lastHouseBusyUrl.includes("excludeEventId=evt-house-other"), "open house availability excludes the current deal event");
 
 await fetch(`${base}/api/deals/${unavailableBody.id}/links`, {
   method: "POST",
