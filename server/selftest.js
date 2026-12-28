@@ -189,6 +189,54 @@ const resent = await fetch(`${base}/api/deals/${createdBody.id}/sent`, {
 });
 const resentBody = await resent.json();
 assert(resent.ok && resentBody.sent && resentBody.emailStatus?.sent === false, "resend reports email status without changing the handoff");
+assert(/Resend API key/.test(resentBody.emailStatus.reason || ""), "resend repeats the missing-key reason");
+
+const mocked = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "12 Mock Mail St", hbsName: "Andrew", purchasePrice: "41000", dateUc: "2026-12-17" }),
+});
+const mockedBody = await mocked.json();
+await fetch(`${base}/api/deals/${mockedBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/mock-arv" }),
+});
+const mockPhotos = mockedBody.steps.find((step) => step.key === "acq.photos");
+const mockHouse = mockedBody.steps.find((step) => step.key === "acq.openhouse");
+await fetch(`${base}/api/deals/${mockedBody.id}/tasks/${mockPhotos.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "no", asked: "yes" }),
+});
+await fetch(`${base}/api/deals/${mockedBody.id}/tasks/${mockHouse.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "yes", datetime: "2026-12-20T15:30" }),
+});
+const priorFetch = globalThis.fetch;
+process.env.RESEND_API_KEY = "re_test_key";
+globalThis.fetch = async (url, options = {}) => {
+  if (String(url).startsWith("https://api.resend.com/")) {
+    return new Response(JSON.stringify({
+      statusCode: 403,
+      name: "validation_error",
+      message: "You can only send testing emails to your own email address (owner@example.com). To send emails to other recipients, please verify a domain at resend.com/domains, and change the `from` address to an email using this domain.",
+    }), { status: 403, headers: { "Content-Type": "application/json" } });
+  }
+  return priorFetch(url, options);
+};
+const rejected = await fetch(`${base}/api/deals/${mockedBody.id}/sent`, { method: "POST" });
+const rejectedBody = await rejected.json();
+assert(rejected.ok && rejectedBody.sent, "a Resend rejection still leaves the deal pushed to TC");
+assert(
+  rejectedBody.emailStatus?.sent === false
+    && /Resend rejected the handoff email \(403\)/.test(rejectedBody.emailStatus.reason || "")
+    && /You can only send testing emails to your own email address/.test(rejectedBody.emailStatus.reason || ""),
+  "push to TC shows the exact Resend rejection",
+);
+globalThis.fetch = priorFetch;
+delete process.env.RESEND_API_KEY;
 
 const badArv = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
   method: "POST",

@@ -104,6 +104,20 @@ async function signedContract(dealId) {
   return { filename: file.display_name || "Signed Contract.pdf", content: buffer };
 }
 
+function resendFailureReason(status, detail) {
+  let message = String(detail || "").trim();
+  try {
+    const parsed = JSON.parse(message);
+    message = String(parsed.message || parsed.error || parsed.name || message).trim();
+  } catch {
+    // Keep the raw Resend body when it is not JSON.
+  }
+  const clean = message.replace(/\s+/g, " ").slice(0, 400);
+  return clean
+    ? `Resend rejected the handoff email (${status}): ${clean}`
+    : `Resend rejected the handoff email (${status}).`;
+}
+
 async function sendWithResend({ to, from, subject, text, html, attachment }) {
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -122,7 +136,9 @@ async function sendWithResend({ to, from, subject, text, html, attachment }) {
   });
   if (!response.ok) {
     const detail = await response.text();
-    throw new Error(detail.slice(0, 180) || `Resend returned ${response.status}`);
+    const error = new Error(resendFailureReason(response.status, detail));
+    error.status = response.status;
+    throw error;
   }
 }
 
@@ -157,7 +173,7 @@ export async function sendHandoffEmail(dealId) {
     return { sent: false, reason: "Add a Resend API key before the handoff email can be sent." };
   }
   const from = resendKey
-    ? (process.env.RESEND_FROM_EMAIL?.trim() || "LTD Process <onboarding@resend.dev>")
+    ? (process.env.RESEND_FROM_EMAIL?.trim() || process.env.TC_HANDOFF_FROM?.trim() || "LTD Process <onboarding@resend.dev>")
     : (process.env.SMTP_FROM?.trim() || process.env.SMTP_USER || "LTD Process <onboarding@resend.dev>");
   try {
     if (resendKey) await sendWithResend({ to, from, ...message, attachment });
@@ -165,7 +181,11 @@ export async function sendHandoffEmail(dealId) {
     return { sent: true, to };
   } catch (error) {
     console.error("TC handoff email failed", error);
-    return { sent: false, reason: "The deal was pushed to TC, but the handoff email could not be sent." };
+    const reason = String(error?.message || "").trim();
+    return {
+      sent: false,
+      reason: reason || "The deal was pushed to TC, but the handoff email could not be sent.",
+    };
   }
 }
 
