@@ -9,6 +9,7 @@
       ]
     },
     { "source": "/task/:path*", "destination": "/index.html" },
-    { "source": "/setup/:path*", "destination": "/index.html" }
+    { "source": "/setup/:path*", "destination": "/index.html" },
+    { "source": "/open-house/cancel/:token", "destination": "/api/index?__ltd_path=open-house/cancel/:token" }
   ]
 }

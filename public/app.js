@@ -1,6 +1,7 @@
 const app = document.querySelector("#app");
-const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, arvStatus: null, photoPick: {}, photoLoading: new Set(), housePick: {}, houseLoading: new Set(), openHouse: null, arvCheck: {} };
+const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, arvStatus: null, photoPick: {}, photoLoading: new Set(), housePick: {}, houseLoading: new Set(), openHouse: null, arvCheck: {}, photosCheck: {}, houseCancelConfirm: null };
 const ARV_AUTOSAVE_MS = 400;
+const PHOTOS_AUTOSAVE_MS = 400;
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const money = (value) => (value === null || value === undefined || value === "" ? "" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(value)));
@@ -161,6 +162,15 @@ function shell(body, share = false, signedIn = true) {
   document.querySelectorAll("[data-house-asked]").forEach((button) => button.addEventListener("click", () => markOpenHouseAsked(button)));
   document.querySelectorAll("[data-house-unavailable]").forEach((button) => button.addEventListener("click", () => markOpenHouseUnavailable(button)));
   document.querySelectorAll("[data-house-clear]").forEach((button) => button.addEventListener("click", () => clearOpenHouse(button)));
+  document.querySelectorAll("[data-house-cancel]").forEach((button) => button.addEventListener("click", () => {
+    state.houseCancelConfirm = Number(button.dataset.houseCancel);
+    renderBoard();
+  }));
+  document.querySelectorAll("[data-house-cancel-keep]").forEach((button) => button.addEventListener("click", () => {
+    state.houseCancelConfirm = null;
+    renderBoard();
+  }));
+  document.querySelectorAll("[data-house-cancel-confirm]").forEach((button) => button.addEventListener("click", () => confirmHouseCancel(button)));
   document.querySelector(".house-modal")?.addEventListener("click", (event) => {
     if (event.target.classList.contains("house-modal")) closeOpenHouseModal();
   });
@@ -196,6 +206,12 @@ function shell(body, share = false, signedIn = true) {
         setTimeout(() => queueArvAutosave(input, true), 0);
       });
       input.addEventListener("input", () => queueArvAutosave(input, false));
+    }
+    if (input.dataset.link === "photos") {
+      input.addEventListener("paste", () => {
+        setTimeout(() => queuePhotosAutosave(input, true), 0);
+      });
+      input.addEventListener("input", () => queuePhotosAutosave(input, false));
     }
   });
   document.querySelectorAll("[data-save-link]").forEach((button) => button.addEventListener("click", () => {
@@ -273,6 +289,7 @@ function dealCard(deal, share = false, nested = false) {
         <button class="linkish" type="button" data-copy="${esc(deal.repToken)}">Copy Rep Link</button>
       </div>
       <div class="steps">${deal.steps.map((step, index) => stepCard(deal, step, index, share)).join("")}</div>
+      ${sentOpenHouseCancel(deal, share)}
       ${notesField(deal, share)}
       ${deal.sent ? "" : `<button class="primary push ${deal.ready ? "ready" : ""}" type="button" data-send="${deal.id}" data-share="${share ? "1" : ""}" ${deal.ready ? "" : "disabled"}>${deal.ready ? "Push to TC" : `${deal.complete} of 3 complete`}</button>`}
     </article>
@@ -431,9 +448,50 @@ function houseActions(deal, step, share) {
   `;
 }
 
+function sentOpenHouseCancel(deal, share) {
+  if (share || !deal.sent) return "";
+  if (deal.openHouseCanceledAt && !deal.openHouseCalendarEventId) {
+    const when = deal.openHouseCanceledSlotLabel || deal.openHouseSlotLabel || "";
+    return `
+      <div class="house-cancel canceled">
+        <strong>Canceled</strong>
+        <span class="sub">${when ? `${esc(when)} · ` : ""}Open House canceled and removed from Kane's calendar</span>
+      </div>
+    `;
+  }
+  if (!deal.openHouseCalendarEventId) return "";
+  const confirming = Number(state.houseCancelConfirm) === Number(deal.id);
+  if (confirming) {
+    return `
+      <div class="house-cancel">
+        <p>Cancel this Open House on Kane's calendar?</p>
+        <div class="photo-actions">
+          <button class="primary cancel-house" type="button" data-house-cancel-confirm="${deal.id}">Cancel Open House</button>
+          <button class="ghost" type="button" data-house-cancel-keep="${deal.id}">Keep Open House</button>
+        </div>
+      </div>
+    `;
+  }
+  return `
+    <div class="house-cancel">
+      <button class="ghost cancel-house" type="button" data-house-cancel="${deal.id}">Cancel Open House</button>
+    </div>
+  `;
+}
+
 function openHouseBlock(deal, step, share) {
   const pick = housePickState(deal.id);
   const warning = pick.warning ? `<p class="warn" id="house-slot-warning">${esc(pick.warning)}</p>` : "";
+  if (deal.openHouseCanceledAt && !deal.openHouseCalendarEventId && !deal.openHouseSlotStartIso) {
+    const label = deal.openHouseCanceledSlotLabel || "Canceled";
+    return `
+      <div class="photo-booked">
+        <span class="photo-when">Canceled</span>
+        <span class="photo-invite">${esc(label === "Canceled" ? "Open House canceled" : label)}</span>
+      </div>
+      ${warning}
+    `;
+  }
   if (openHouseScheduled(step) || deal.openHouseSlotStartIso) {
     const label = deal.openHouseSlotLabel || formatBookedLabel(step.values.datetime) || step.values.datetime;
     return `
@@ -688,6 +746,20 @@ async function clearOpenHouse(button) {
   await saveStep(button.dataset.deal, button.dataset.step, "acq.openhouse", { clear: true }, null, button.dataset.share === "1");
 }
 
+async function confirmHouseCancel(button) {
+  const dealId = Number(button.dataset.houseCancelConfirm);
+  try {
+    const { data } = await api(`/api/deals/${dealId}/open-house/cancel`, { method: "POST" });
+    state.houseCancelConfirm = null;
+    state.deal = data;
+    state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
+    toast(data.alreadyCanceled ? "Already canceled" : (data.cancelMessage || "Open House canceled and removed from Kane's calendar"));
+    renderBoard();
+  } catch (error) {
+    toast(error.message || "Could not cancel the Open House.");
+  }
+}
+
 function photoPickState(dealId) {
   return state.photoPick[dealId] || {};
 }
@@ -735,6 +807,15 @@ function photoScheduleBlock(deal, step, share) {
     return `
       <div class="photo-booked">
         <span class="photo-when">Seller not available for photos</span>
+      </div>
+      ${photoActions(deal, step, share)}
+      ${warning}
+    `;
+  }
+  if (deal.photosUrl) {
+    return `
+      <div class="photo-booked">
+        <span class="photo-when">Photos provided via Photos link</span>
       </div>
       ${photoActions(deal, step, share)}
       ${warning}
@@ -998,6 +1079,22 @@ function queueArvAutosave(input, immediate) {
   state.arvCheck[dealId] = {
     ...current,
     timer: setTimeout(run, ARV_AUTOSAVE_MS),
+  };
+}
+
+function queuePhotosAutosave(input, immediate) {
+  const dealId = String(input.dataset.deal || "");
+  const current = state.photosCheck[dealId] || {};
+  if (current.timer) clearTimeout(current.timer);
+  const run = () => saveLinkField(input);
+  if (immediate) {
+    state.photosCheck[dealId] = { ...current, timer: 0 };
+    run();
+    return;
+  }
+  state.photosCheck[dealId] = {
+    ...current,
+    timer: setTimeout(run, PHOTOS_AUTOSAVE_MS),
   };
 }
 
@@ -1375,7 +1472,12 @@ async function saveLinkField(input) {
     if (check.value === value && (check.status === "saved" || check.status === "private") && value === saved) return;
     if (check.value === value && check.status === "saved" && value === (check.savedValue || saved)) return;
   }
-  if (input.dataset.saving === "1" && field !== "arv") return;
+  if (field === "photos") {
+    const check = state.photosCheck[dealId] || {};
+    if (check.inFlight && check.value === value) return;
+    if (check.value === value && check.status === "saved" && value === (check.savedValue || saved)) return;
+  }
+  if (input.dataset.saving === "1" && field !== "arv" && field !== "photos") return;
   if (value === saved || (!value && !saved)) {
     if (field === "arv" && value && value === saved) {
       state.arvStatus = { dealId: Number(dealId), kind: "saved", message: "Saved" };
@@ -1397,6 +1499,9 @@ async function saveLinkField(input) {
     return;
   }
   input.dataset.saving = "1";
+  if (field === "photos") {
+    state.photosCheck[dealId] = { ...(state.photosCheck[dealId] || {}), inFlight: true, value, status: "saving" };
+  }
   if (field === "arv") {
     state.arvCheck[dealId] = { ...(state.arvCheck[dealId] || {}), inFlight: true, value, status: "checking" };
     state.arvStatus = { dealId: Number(dealId), kind: "checking", message: "Checking link..." };
@@ -1433,11 +1538,17 @@ async function saveLinkField(input) {
         : null;
       state.arvCheck[dealId] = { inFlight: false, value, savedValue: value, status: "saved" };
     }
+    if (field === "photos") {
+      state.photosCheck[dealId] = { inFlight: false, value, savedValue: value, status: "saved" };
+    }
     state.highlight = data.id;
     if (field !== "arv") toast(value ? "Link saved" : "Link cleared");
     renderBoard();
   } catch (error) {
     input.dataset.saving = "";
+    if (field === "photos") {
+      state.photosCheck[dealId] = { inFlight: false, value, status: "error" };
+    }
     if (field === "arv") {
       const typed = value;
       state.arvCheck[dealId] = { inFlight: false, value, status: "private" };

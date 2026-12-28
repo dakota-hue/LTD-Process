@@ -210,6 +210,10 @@ export async function requireLoginStatusBudget(req) {
   if (!await allowRate(`task-login:${clientKey(req)}`, 20)) throw httpError(429, "Too many attempts. Wait a few minutes.");
 }
 
+export async function requireOpenHouseCancelBudget(req) {
+  if (!await allowRate(`oh-cancel:${clientKey(req)}`, 8)) throw httpError(429, "Too many cancel attempts. Wait a few minutes.");
+}
+
 export function contractPdf(body) {
   const raw = String(body?.signed_contract_pdf_base64 || "");
   if (!raw) return null;
@@ -456,6 +460,7 @@ export function isPublicAuthPath(routePath) {
   ) {
     return true;
   }
+  if (/^\/api\/open-house\/cancel\/[a-z0-9._~-]+$/.test(routePath)) return true;
   if (/^\/api\/auth\/setup-link\/[a-z0-9._~-]+$/.test(routePath)) return true;
   return /^\/api\/(task|checklist)\/[^/]+\/(login|setup)$/.test(routePath);
 }

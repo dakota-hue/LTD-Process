@@ -22,7 +22,7 @@ export function applyRequestUrl(req) {
   let path = pathname;
   if (embedded) {
     const suffix = embedded.replace(/^\/+/, "");
-    path = suffix.startsWith("api/") || suffix.startsWith("task/") ? `/${suffix}` : `/api/${suffix}`;
+    path = suffix.startsWith("api/") || suffix.startsWith("task/") || suffix.startsWith("open-house/") ? `/${suffix}` : `/api/${suffix}`;
   } else if (FUNCTION_PATHS.has(pathname)) {
     const hinted = header(req, ["x-original-uri", "x-forwarded-uri", "x-vercel-original-url", "x-invoke-path"]);
     if (hinted) path = hinted;

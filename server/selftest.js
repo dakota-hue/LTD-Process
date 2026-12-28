@@ -187,6 +187,43 @@ const photosLink = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
   body: JSON.stringify({ photosUrl: "https://photos.example.com/pontiac" }),
 });
 assert(photosLink.ok && (await photosLink.json()).steps.find((step) => step.key === "acq.photos").done, "an existing photos link completes the Photos step");
+const photosOnlyDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "9 Photos Link Ave", hbsName: "Andrew", purchasePrice: "43000", dateUc: "2026-12-17" }),
+});
+const photosOnlyBody = await photosOnlyDeal.json();
+await fetch(`${base}/api/deals/${photosOnlyBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/photos-only-arv" }),
+});
+await fetch(`${base}/api/deals/${photosOnlyBody.id}/tasks/${photosOnlyBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ asked: "yes" }),
+});
+const photosOnlySave = await fetch(`${base}/api/deals/${photosOnlyBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ photosUrl: "https://photos.example.com/link-only" }),
+});
+const photosOnlySaved = await photosOnlySave.json();
+assert(photosOnlySave.ok && photosOnlySaved.photosUrl === "https://photos.example.com/link-only" && photosOnlySaved.steps.find((step) => step.key === "acq.photos").done, "pasting a valid photos link auto-saves and completes Photos");
+assert(photosOnlySaved.ready && !photosOnlySaved.photoSlotStartIso && photosOnlySaved.steps.find((step) => step.key === "acq.photos").values.sellerUnavailable !== "yes", "a photos link satisfies Push to TC without a Nathan date or seller-unavailable");
+assert(photosOnlySaved.photosUrl === "https://photos.example.com/link-only", "the deal view includes the photos link when no date was booked");
+const photosOnlyClear = await fetch(`${base}/api/deals/${photosOnlyBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ photosUrl: "" }),
+});
+const photosOnlyCleared = await photosOnlyClear.json();
+assert(photosOnlyClear.ok && !photosOnlyCleared.photosUrl && !photosOnlyCleared.steps.find((step) => step.key === "acq.photos").done && !photosOnlyCleared.ready, "clearing the photos link with no date and no seller-unavailable marks Photos incomplete");
+await fetch(`${base}/api/deals/${photosOnlyBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ photosUrl: "https://photos.example.com/link-only" }),
+});
 const houseDone = await fetch(`${base}/api/deals/${createdBody.id}/tasks/${house.id}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -217,12 +254,24 @@ const sentBody = await sent.json();
 assert(sent.ok && sentBody.sent && sentBody.sentAt, "mark sent to TC stays in the app");
 assert(sentBody.emailStatus?.sent === false && /Resend API key/.test(sentBody.emailStatus.reason || ""), "push to TC reports that the handoff email is not configured");
 const { formatHandoffEmail } = await import("./handoff-email.js");
+const photosOnlyMail = formatHandoffEmail(photosOnlySaved);
+assert(photosOnlyMail.text.includes("Photos: Provided via Photos link") && photosOnlyMail.text.includes("Photos link: https://photos.example.com/link-only"), "the TC handoff email shows Photos provided via the Photos link when no date was booked");
 const houseMail = formatHandoffEmail({
   address: "8 Open House Ave",
   rep: "Andrew",
   steps: [{ key: "acq.openhouse", values: { datetime: "2026-12-30T16:00" } }],
 });
 assert(houseMail.text.includes("Open house: 2026-12-30 16:00"), "the TC handoff email includes the scheduled open house time");
+assert(!houseMail.text.includes("Cancel Open House") && !houseMail.html.includes("Cancel Open House"), "the TC handoff email omits the cancel link when no Kane open house event exists");
+const bookedHouseMail = formatHandoffEmail({
+  address: "8 Open House Ave",
+  rep: "Andrew",
+  openHouseCalendarEventId: "evt-house-mail",
+  openHouseCancelUrl: "https://ltd-process.apps.grok.bot/open-house/cancel/test-cancel-token-value-32chars",
+  steps: [{ key: "acq.openhouse", values: { datetime: "2026-12-30T16:00" } }],
+});
+assert(bookedHouseMail.text.includes("Open house: 2026-12-30 16:00") && bookedHouseMail.text.includes("Cancel Open House: https://ltd-process.apps.grok.bot/open-house/cancel/test-cancel-token-value-32chars"), "the TC handoff email includes a cancel link under the open house time");
+assert(bookedHouseMail.html.includes("Cancel Open House") && bookedHouseMail.html.includes("/open-house/cancel/test-cancel-token-value-32chars"), "the TC handoff HTML places the cancel link with the open house row");
 const formatted = formatHandoffEmail({
   address: "419 W Pontiac St",
   rep: "Andrew",
@@ -970,11 +1019,14 @@ assert(appSource.includes("photo-calendar") && appSource.includes("Sun") && appS
 assert(!appSource.includes("Photos Scheduled?") && appSource.includes('if (step.key === "acq.photos")'), "photos no longer shows Yes/No or Did you ask");
 assert(appSource.includes("deals.map((deal) => dealCard(deal))"), "the acquisitions board renders each deal card with its address header");
 assert(appSource.includes("Schedule open house") && appSource.includes("/api/open-house-availability?days=30&dealId=") && !appSource.includes("calendly.com"), "open house opens Kane's in-app calendar");
+assert(appSource.includes("Cancel Open House") && appSource.includes("data-house-cancel") && appSource.includes("/open-house/cancel"), "Sent to TC Docs offers Cancel Open House after a booking");
 assert(!appSource.includes("house-frame") && !appSource.includes("calendly.event_scheduled"), "the Calendly embed is removed");
 assert(appSource.includes("Asked seller, not scheduled yet") && appSource.includes("Invite sent to Kane"), "open house keeps the asked-seller fallback and Kane invite status");
 assert(appSource.includes("Holiday:") && appSource.includes("legend-holiday") && appSource.includes("house-cal-day"), "the open house calendar highlights holidays");
 assert(appSource.includes("Pick scheduled date") && appSource.includes("photo-calendar"), "photos still uses the scheduled-date calendar");
 assert(appSource.includes("Checking link...") && appSource.includes("ARV_AUTOSAVE_MS") && appSource.includes('input.addEventListener("paste"'), "ARV links autosave on paste with a checking status");
+assert(appSource.includes("PHOTOS_AUTOSAVE_MS") && appSource.includes("queuePhotosAutosave") && appSource.includes('input.dataset.link === "photos"'), "Photos links autosave on paste, blur, and debounce");
+assert(appSource.includes("Photos provided via Photos link"), "Sent to TC Docs shows Photos provided via the Photos link");
 assert(appSource.includes("arv-address-warn") && appSource.includes("arvAddressWarning") && !appSource.includes("Save anyway"), "a mismatched ARV sheet shows an address warning and still saves");
 assert(appSource.includes('selected ? " selected"') && appSource.includes('aria-pressed="true"') && !appSource.includes('disabled aria-pressed="true"') && appSource.includes("function photoActions") && appSource.includes("function houseActions"), "seller-unavailable buttons stay in place and remain clickable after they are selected");
 assert(/function photoActions[\s\S]*Pick scheduled date[\s\S]*photoUnavailableButton/.test(appSource) && /function houseActions[\s\S]*Schedule open house[\s\S]*houseUnavailableButton/.test(appSource), "unavailable buttons stay beside Pick scheduled date and Schedule open house in the same order");
@@ -1484,6 +1536,87 @@ await run(
 );
 const legacyYes = await fetch(`${base}/api/deals/${legacyBody.id}`).then((res) => res.json());
 assert(legacyYes.steps.find((step) => step.key === "acq.photos").done && /Dec 30/.test(legacyYes.photoSlotLabel || ""), "existing saved photo date and time still count as complete");
+
+const { one } = await import("./db.js");
+async function readyOpenHouseDeal(street, eventId) {
+  const created = await fetch(`${base}/api/deals`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ street, hbsName: "Andrew", purchasePrice: "42000", dateUc: "2026-12-17" }),
+  });
+  const body = await created.json();
+  await fetch(`${base}/api/deals/${body.id}/links`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ arvSheetUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(street)}-arv` }),
+  });
+  nextBook = { ok: true, eventId: `${eventId}-photo`, invited: ["nathan@example.com"] };
+  await fetch(`${base}/api/deals/${body.id}/tasks/${body.steps.find((step) => step.key === "acq.photos").id}/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ photoSlotStartIso: firstSlot.startIso, datetime: firstSlot.startIso }),
+  });
+  nextHouseBook = { ok: true, eventId, invited: ["kane@selltoltd.com", "andrew@example.com"] };
+  await fetch(`${base}/api/deals/${body.id}/tasks/${body.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ openHouseSlotStartIso: houseSlot.startIso, datetime: houseSlot.startIso }),
+  });
+  const sentDeal = await fetch(`${base}/api/deals/${body.id}/sent`, { method: "POST" });
+  return sentDeal.json();
+}
+
+const publicCancelDeal = await readyOpenHouseDeal("24 Cancel House Ave", "evt-house-public-cancel");
+assert(publicCancelDeal.sent && publicCancelDeal.openHouseCalendarEventId === "evt-house-public-cancel", "a pushed deal can keep an active Kane open house");
+const publicCancelRow = await one("SELECT open_house_cancel_token, seller_name, purchase_price FROM deals WHERE id = ?", [publicCancelDeal.id]);
+assert(publicCancelRow?.open_house_cancel_token && publicCancelRow.open_house_cancel_token.length >= 32, "booking stores an unguessable open house cancel token");
+const publicCancelToken = publicCancelRow.open_house_cancel_token;
+const cancelPage = await nativeFetch(`${base}/open-house/cancel/${publicCancelToken}`);
+const cancelPageHtml = await cancelPage.text();
+assert(cancelPage.ok && cancelPageHtml.includes("Cancel Open House") && cancelPageHtml.includes("24 Cancel House Ave") && cancelPageHtml.includes("method=\"post\""), "GET cancel confirmation shows the address, time, and cancel button");
+assert(!cancelPageHtml.includes("Sample Seller") && !cancelPageHtml.includes(String(publicCancelRow.purchase_price || "42000")) && !cancelPageHtml.includes("andrew@"), "the public cancel page hides unrelated deal data");
+const afterGetCancel = await fetch(`${base}/api/deals/${publicCancelDeal.id}`).then((res) => res.json());
+assert(afterGetCancel.openHouseCalendarEventId === "evt-house-public-cancel" && !afterGetCancel.openHouseCanceledAt, "GET confirmation does not cancel the open house");
+const publicView = await nativeFetch(`${base}/api/open-house/cancel/${publicCancelToken}`).then((res) => res.json());
+assert(publicView.address === "24 Cancel House Ave" && publicView.active === true && publicView.canceled === false && !publicView.seller && !publicView.price, "the public cancel lookup returns only address and open house time");
+
+const invalidCancel = await nativeFetch(`${base}/api/open-house/cancel/not-a-valid-token`);
+assert(invalidCancel.status === 404, "an invalid cancel token is rejected");
+const invalidCancelPost = await nativeFetch(`${base}/api/open-house/cancel/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, { method: "POST" });
+assert(invalidCancelPost.status === 404, "POST with an unknown cancel token is rejected");
+
+const cancelBeforePublic = houseCancelCalls.length;
+const publicCancelPost = await nativeFetch(`${base}/api/open-house/cancel/${publicCancelToken}`, { method: "POST" });
+const publicCancelPostBody = await publicCancelPost.json();
+assert(publicCancelPost.ok && publicCancelPostBody.message === "Open House canceled and removed from Kane's calendar", "POST with a valid token cancels the open house");
+assert(houseCancelCalls.length === cancelBeforePublic + 1 && houseCancelCalls.at(-1).eventId === "evt-house-public-cancel" && houseCancelCalls.at(-1).action === "open_house_cancel", "public cancel calls the Kane open_house_cancel bridge with the event id");
+const afterPublicCancel = await fetch(`${base}/api/deals/${publicCancelDeal.id}`).then((res) => res.json());
+assert(!afterPublicCancel.openHouseCalendarEventId && !afterPublicCancel.openHouseSlotStartIso && afterPublicCancel.openHouseCanceledAt, "public cancel marks the deal open house as canceled and frees the slot");
+const secondPublicCancel = await nativeFetch(`${base}/api/open-house/cancel/${publicCancelToken}`, { method: "POST" });
+const secondPublicCancelBody = await secondPublicCancel.json();
+assert(secondPublicCancel.ok && secondPublicCancelBody.alreadyCanceled === true && /Already canceled/.test(secondPublicCancelBody.message || ""), "a second public cancel shows already canceled");
+const alreadyPage = await nativeFetch(`${base}/open-house/cancel/${publicCancelToken}`);
+const alreadyHtml = await alreadyPage.text();
+assert(alreadyPage.ok && alreadyHtml.includes("Already canceled"), "the cancel page shows already canceled after the open house is removed");
+
+const inAppCancelDeal = await readyOpenHouseDeal("25 In App Cancel Ave", "evt-house-in-app-cancel");
+const signedOutCancel = await nativeFetch(`${base}/api/deals/${inAppCancelDeal.id}/open-house/cancel`, { method: "POST" });
+assert(signedOutCancel.status === 401, "in-app open house cancel requires auth");
+const kaneCancelOther = await asUser(kaneCookie, `/api/deals/${inAppCancelDeal.id}/open-house/cancel`, { method: "POST" });
+assert(kaneCancelOther.status === 403, "a rep cannot cancel another rep's open house");
+const cancelBeforeInApp = houseCancelCalls.length;
+const andrewCancelOwn = await asUser(andrewCookie, `/api/deals/${inAppCancelDeal.id}/open-house/cancel`, { method: "POST" });
+const andrewCancelOwnBody = await andrewCancelOwn.json();
+assert(andrewCancelOwn.ok && andrewCancelOwnBody.openHouseCanceledAt && !andrewCancelOwnBody.openHouseCalendarEventId, "the assigned rep can cancel their own pushed open house");
+assert(houseCancelCalls.length === cancelBeforeInApp + 1 && houseCancelCalls.at(-1).eventId === "evt-house-in-app-cancel", "in-app cancel calls the Kane cancel bridge");
+
+const managerCancelDeal = await readyOpenHouseDeal("26 Manager Cancel Ave", "evt-house-manager-cancel");
+const managerCancel = await fetch(`${base}/api/deals/${managerCancelDeal.id}/open-house/cancel`, { method: "POST" });
+const managerCancelBody = await managerCancel.json();
+assert(managerCancel.ok && managerCancelBody.openHouseCanceledAt && managerCancelBody.cancelMessage === "Open House canceled and removed from Kane's calendar", "a manager can cancel a pushed open house from Sent to TC Docs");
+const managerSecond = await fetch(`${base}/api/deals/${managerCancelDeal.id}/open-house/cancel`, { method: "POST" });
+const managerSecondBody = await managerSecond.json();
+assert(managerSecond.ok && managerSecondBody.alreadyCanceled === true, "a second in-app cancel reports already canceled");
 
 globalThis.fetch = calendarFetch;
 delete process.env.NATHAN_CALENDAR_BRIDGE_URL;

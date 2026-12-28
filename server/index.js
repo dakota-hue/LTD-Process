@@ -22,6 +22,7 @@ import {
   requireFileBudget,
   requireIntakeKey,
   requireLoginStatusBudget,
+  requireOpenHouseCancelBudget,
   requireRepBudget,
   requireZipBudget,
   startAccountSession,
@@ -51,7 +52,9 @@ import {
   httpError,
   inboxCsv,
   canAccessDeal,
+  cancelDealOpenHouse,
   markSentToTc,
+  openHouseCancelByToken,
   undoSentToTc,
   myTasks,
   overrideTask,
@@ -70,6 +73,7 @@ import { seed } from "./seed.js";
 import { STAGES } from "./template.js";
 import { CALENDAR_UNAVAILABLE, nathanAvailability } from "./nathan-calendar.js";
 import { CALENDAR_UNAVAILABLE as OPEN_HOUSE_CALENDAR_UNAVAILABLE, openHouseAvailability } from "./kane-calendar.js";
+import { renderOpenHouseCancelPage } from "./open-house-cancel-page.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const upload = multer({
@@ -139,6 +143,7 @@ export async function buildApp() {
   }
   const app = express();
   app.use(express.json({ limit: "12mb" }));
+  app.use(express.urlencoded({ extended: false, limit: "32kb" }));
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     next();
@@ -164,6 +169,111 @@ export async function buildApp() {
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
   });
+
+  function sendCancelHtml(res, status, payload) {
+    res.status(status).type("html").send(renderOpenHouseCancelPage(payload));
+  }
+
+  async function publicCancelView(token) {
+    try {
+      return await openHouseCancelByToken(token);
+    } catch (error) {
+      if (error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  app.get("/api/open-house/cancel/:token", asyncRoute(async (req, res) => {
+    const found = await publicCancelView(req.params.token);
+    if (!found) throw httpError(404, "This cancel link is not valid.");
+    res.json(found.view);
+  }));
+
+  app.post("/api/open-house/cancel/:token", asyncRoute(async (req, res) => {
+    await requireOpenHouseCancelBudget(req);
+    const found = await publicCancelView(req.params.token);
+    if (!found) throw httpError(404, "This cancel link is not valid.");
+    if (found.view.canceled) {
+      res.json({
+        ok: true,
+        alreadyCanceled: true,
+        message: "Already canceled",
+        address: found.view.address,
+        when: found.view.when,
+      });
+      return;
+    }
+    if (!found.view.active) throw httpError(409, "No Open House is scheduled on Kane's calendar.");
+    const result = await cancelDealOpenHouse(found.dealId, { note: "Canceled from the TC handoff email" });
+    broadcast();
+    res.json({
+      ok: true,
+      alreadyCanceled: !!result.alreadyCanceled,
+      message: result.message,
+      address: result.view.address,
+      when: result.view.when,
+    });
+  }));
+
+  app.get("/open-house/cancel/:token", asyncRoute(async (req, res) => {
+    const found = await publicCancelView(req.params.token);
+    if (!found) {
+      sendCancelHtml(res, 404, { state: "invalid" });
+      return;
+    }
+    if (found.view.canceled) {
+      sendCancelHtml(res, 200, { state: "already", address: found.view.address, when: found.view.when });
+      return;
+    }
+    if (!found.view.active) {
+      sendCancelHtml(res, 200, { state: "missing", address: found.view.address });
+      return;
+    }
+    sendCancelHtml(res, 200, {
+      state: "confirm",
+      token: req.params.token,
+      address: found.view.address,
+      when: found.view.when,
+    });
+  }));
+
+  app.post("/open-house/cancel/:token", asyncRoute(async (req, res) => {
+    try {
+      await requireOpenHouseCancelBudget(req);
+    } catch (error) {
+      sendCancelHtml(res, error.status || 429, { state: "error", message: error.message });
+      return;
+    }
+    const found = await publicCancelView(req.params.token);
+    if (!found) {
+      sendCancelHtml(res, 404, { state: "invalid" });
+      return;
+    }
+    if (found.view.canceled) {
+      sendCancelHtml(res, 200, { state: "already", address: found.view.address, when: found.view.when });
+      return;
+    }
+    if (!found.view.active) {
+      sendCancelHtml(res, 200, { state: "missing", address: found.view.address });
+      return;
+    }
+    try {
+      const result = await cancelDealOpenHouse(found.dealId, { note: "Canceled from the TC handoff email" });
+      broadcast();
+      if (result.alreadyCanceled) {
+        sendCancelHtml(res, 200, { state: "already", address: result.view.address, when: result.view.when });
+        return;
+      }
+      sendCancelHtml(res, 200, {
+        state: "done",
+        message: result.message,
+        address: result.view.address,
+        when: result.view.when,
+      });
+    } catch (error) {
+      sendCancelHtml(res, error.status || 500, { state: "error", message: error.message });
+    }
+  }));
 
   app.get("/api/auth/setup-status", (_req, res) => {
     res.json({ needsSetup: false });
@@ -312,6 +422,20 @@ export async function buildApp() {
       : await markSentToTc(Number(req.params.id));
     broadcast();
     res.json(deal);
+  }));
+  app.post("/api/deals/:id/open-house/cancel", asyncRoute(async (req, res) => {
+    await requireDealAccess(req.actor, Number(req.params.id));
+    const current = await acqView(Number(req.params.id));
+    if (!current.sent) throw httpError(409, "Cancel Open House from Sent to TC Docs after the deal is pushed.");
+    const result = await cancelDealOpenHouse(Number(req.params.id), {
+      note: req.actor?.role === "manager" ? "Canceled by Transaction Coordinator" : "Canceled by acquisitions rep",
+    });
+    broadcast();
+    res.json({
+      ...result.deal,
+      alreadyCanceled: !!result.alreadyCanceled,
+      cancelMessage: result.message,
+    });
   }));
   for (const prefix of ["/api/task", "/api/checklist"]) {
     app.get(`${prefix}/:token/login`, asyncRoute(async (req, res) => {

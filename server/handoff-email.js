@@ -82,7 +82,7 @@ function rows(deal) {
     ["Additional terms", deal.additionalTerms],
     ["Additional Notes", deal.additionalNotes],
     ["ARV sheet", readHttpUrl(deal.arvSheetUrl)],
-    ["Photos", stepLine(photos, "photos")],
+    ["Photos", stepLine(photos, "photos") || (readHttpUrl(deal.photosUrl) ? "Provided via Photos link" : "")],
     ["Photos link", readHttpUrl(deal.photosUrl)],
     ["Open house", stepLine(house, "openhouse")],
   ].filter(([, value]) => String(value || "").trim());
@@ -91,10 +91,17 @@ function rows(deal) {
 export function formatHandoffEmail(deal) {
   const subject = `TC Handoff: ${deal.address} (${deal.rep || "Unassigned"})`;
   const items = rows(deal);
+  const cancelUrl = deal.openHouseCalendarEventId && deal.openHouseCancelUrl
+    ? String(deal.openHouseCancelUrl)
+    : "";
   const text = [
     subject,
     "",
-    ...items.map(([label, value]) => `${label}: ${value}`),
+    ...items.flatMap(([label, value]) => {
+      const line = `${label}: ${value}`;
+      if (label === "Open house" && cancelUrl) return [line, `Cancel Open House: ${cancelUrl}`];
+      return [line];
+    }),
     "",
     `Open LTD Process: ${appOrigin()}`,
   ].join("\n");
@@ -103,7 +110,10 @@ export function formatHandoffEmail(deal) {
     const linked = /^https?:\/\//i.test(value)
       ? `<a href="${safe}" style="color:#1d4f91">${safe}</a>`
       : safe;
-    return `<tr><td style="padding:6px 12px 6px 0;color:#5c6570;vertical-align:top">${esc(label)}</td><td style="padding:6px 0">${linked}</td></tr>`;
+    const extra = label === "Open house" && cancelUrl
+      ? `<div style="margin-top:6px"><a href="${esc(cancelUrl)}" style="color:#1d4f91">Cancel Open House</a></div>`
+      : "";
+    return `<tr><td style="padding:6px 12px 6px 0;color:#5c6570;vertical-align:top">${esc(label)}</td><td style="padding:6px 0">${linked}${extra}</td></tr>`;
   }).join("");
   const html = `<!DOCTYPE html><html><body style="margin:0;background:#f4f6f8;font-family:Arial,sans-serif;color:#1b1f24">
     <div style="max-width:640px;margin:24px auto;background:#fff;border:1px solid #e3e7ec;border-radius:12px;padding:24px">
@@ -241,6 +251,11 @@ export async function sendHandoffEmail(dealId) {
   const to = handoffRecipient();
   if (!to || !to.includes("@")) return { sent: false, reason: "The handoff email address is not valid." };
   const deal = await acqView(dealId);
+  if (deal.openHouseCalendarEventId) {
+    const { ensureOpenHouseCancelToken } = await import("./logic.js");
+    const token = await ensureOpenHouseCancelToken(dealId);
+    if (token) deal.openHouseCancelUrl = `${appOrigin()}/open-house/cancel/${encodeURIComponent(token)}`;
+  }
   const message = formatHandoffEmail(deal);
   const attachment = await signedContract(dealId);
   const resendKey = process.env.RESEND_API_KEY?.trim() || "";
