@@ -976,6 +976,12 @@ const blankNotes = await fetch(`${base}/api/deals/${notesDealBody.id}/notes`, {
   body: JSON.stringify({ additionalNotes: "   " }),
 });
 assert(blankNotes.ok && !(await blankNotes.json()).additionalNotes, "blank additional notes can be saved");
+const trimmedNotes = await fetch(`${base}/api/deals/${notesDealBody.id}/notes`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ additionalNotes: "  Side gate code is 1942.  " }),
+});
+assert(trimmedNotes.ok && (await trimmedNotes.json()).additionalNotes === "Side gate code is 1942.", "additional notes are stored trimmed");
 await fetch(`${base}/api/deals/${notesDealBody.id}/links`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -1004,6 +1010,37 @@ const sentNotesBoard = await fetch(`${base}/api/deals`).then((res) => res.json()
 assert(sentNotesBoard.deals.find((deal) => deal.id === notesDealBody.id)?.additionalNotes === "Seller will leave the garage remote.", "saved notes stay available for Sent to TC Docs");
 const notesMail = formatHandoffEmail(filledNotesBody);
 assert(notesMail.text.includes("Additional Notes: Seller will leave the garage remote."), "the TC handoff email includes saved additional notes");
+const pushNotesDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "45 Notes Push Ave", hbsName: "Andrew", purchasePrice: "41000", dateUc: "2026-12-17" }),
+});
+const pushNotesBody = await pushNotesDeal.json();
+await fetch(`${base}/api/deals/${pushNotesBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/notes-push-arv" }),
+});
+await fetch(`${base}/api/deals/${pushNotesBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ photosUrl: "https://photos.example.com/notes-push" }),
+});
+await fetch(`${base}/api/deals/${pushNotesBody.id}/tasks/${pushNotesBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ answer: "yes", datetime: "2026-12-20T15:30" }),
+});
+const latestNotes = await fetch(`${base}/api/deals/${pushNotesBody.id}/notes`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ additionalNotes: "Latest notes before the handoff." }),
+});
+assert(latestNotes.ok && (await latestNotes.json()).additionalNotes === "Latest notes before the handoff.", "notes can be saved immediately before Push to TC");
+const notesPush = await fetch(`${base}/api/deals/${pushNotesBody.id}/sent`, { method: "POST" });
+const notesPushBody = await notesPush.json();
+assert(notesPush.ok && notesPushBody.sent && notesPushBody.additionalNotes === "Latest notes before the handoff.", "Push to TC keeps the latest saved additional notes");
+assert(formatHandoffEmail(notesPushBody).text.includes("Additional Notes: Latest notes before the handoff."), "the TC handoff email uses the notes saved just before Push to TC");
 
 const page = await fetch(`${base}/task/${createdBody.repToken}`);
 assert(page.ok && (await page.text()).includes("LTD Process"), "rep link page is the app shell");
@@ -1017,6 +1054,9 @@ assert(appSource.includes("Sent to TC Docs") && appSource.includes("sent-deal") 
 assert(["New Contracts", "Needs photos", "Photos Scheduled", "In Dispo Process", "Waiting on seller (all docs good)", "Seller Issues (Active lawsuits)", "Seller Ghosting", "Needs renegotiated", "Needs Scheduled", "In Project Management", "On Market", "Scheduled to close", "PLOTS", "SOLD", "Affidavit record only", "RELEASES", "FROR"].every((name) => appSource.includes(`"${name}"`)), "Sent to TC Docs lists the 17 Master Deal Sheet categories");
 assert(appSource.includes("Active Pipeline") && appSource.includes("Closed / Historical") && appSource.includes("data-tc-category") && appSource.includes("data-tc-filter"), "Sent to TC Docs shows pipeline summary chips and a category dropdown");
 assert(appSource.includes("Additional Notes") && appSource.includes("arv-warning"), "the checklist shows additional notes and an ARV share warning");
+assert(appSource.includes("NOTES_AUTOSAVE_MS") && appSource.includes("queueNotesAutosave") && appSource.includes("flushDealNotes") && appSource.includes("Saving...") && appSource.includes("data-notes-status"), "additional notes autosave with an inline Saving status");
+assert(appSource.includes("check.gen !== gen") || appSource.includes("notesCheckState(dealId).gen !== gen"), "notes autosave ignores out-of-order save responses");
+assert(appSource.includes('if (deal.sent) return "";'), "Sent to TC Docs keeps additional notes read-only");
 assert(appSource.includes("Pick scheduled date") && appSource.includes("Change date") && appSource.includes("Invite sent") && appSource.includes("Clear"), "the photos step uses a scheduled-date calendar");
 assert(appSource.includes("photo-calendar") && appSource.includes("Sun") && appSource.includes("/api/nathan-availability?days=14&dealId="), "the photos calendar loads Nathan's live availability");
 assert(!appSource.includes("Photos Scheduled?") && appSource.includes('if (step.key === "acq.photos")'), "photos no longer shows Yes/No or Did you ask");
