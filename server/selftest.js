@@ -21,6 +21,24 @@ if (rewritten.url !== "/api/deals/1/tasks/2?x=1") {
   console.error("FAIL rewrite restores nested api path", rewritten.url);
   process.exit(1);
 }
+const rewrittenTask = { url: "/api/index?__ltd_path=task/abc123tokenvalueabc123tokenvalue/submit", headers: {} };
+applyRequestUrl(rewrittenTask);
+if (rewrittenTask.url !== "/api/task/abc123tokenvalueabc123tokenvalue/submit") {
+  console.error("FAIL rewrite keeps /api/task submit on the API", rewrittenTask.url);
+  process.exit(1);
+}
+const rewrittenChecklist = { url: "/api/index?__ltd_path=checklist/abc123tokenvalueabc123tokenvalue/submit", headers: {} };
+applyRequestUrl(rewrittenChecklist);
+if (rewrittenChecklist.url !== "/api/checklist/abc123tokenvalueabc123tokenvalue/submit") {
+  console.error("FAIL rewrite keeps /api/checklist submit on the API", rewrittenChecklist.url);
+  process.exit(1);
+}
+const rewrittenCancel = { url: "/api/index?__ltd_path=open-house/cancel/abc", headers: {} };
+applyRequestUrl(rewrittenCancel);
+if (rewrittenCancel.url !== "/open-house/cancel/abc") {
+  console.error("FAIL rewrite keeps open house cancel pages outside /api", rewrittenCancel.url);
+  process.exit(1);
+}
 
 const server = app.listen(0, "127.0.0.1");
 await new Promise((resolve) => server.once("listening", resolve));
@@ -159,6 +177,39 @@ assert(createdBody.repToken.length >= 32, "rep links use a long unguessable toke
 const arv = createdBody.steps.find((step) => step.key === "acq.arv");
 const photos = createdBody.steps.find((step) => step.key === "acq.photos");
 const house = createdBody.steps.find((step) => step.key === "acq.openhouse");
+const rewriteApp = createServer(handler);
+await new Promise((resolve) => rewriteApp.listen(0, "127.0.0.1", resolve));
+const rewriteBase = `http://127.0.0.1:${rewriteApp.address().port}`;
+const rewrittenTaskLogin = await nativeFetch(`${rewriteBase}/api/index?__ltd_path=task/${createdBody.repToken}/login`);
+const rewrittenTaskLoginBody = await rewrittenTaskLogin.json().catch(() => ({}));
+assert(rewrittenTaskLogin.ok && rewrittenTaskLoginBody.email === "andrew@selltoltd.com", "rewritten /api/task login stays on the deal API");
+const rewrittenChecklistLogin = await nativeFetch(`${rewriteBase}/api/checklist/${createdBody.repToken}/login`);
+assert(rewrittenChecklistLogin.ok, "rewritten /api/checklist login stays on the deal API");
+const rewrittenTaskSubmit = await nativeFetch(`${rewriteBase}/api/task/${createdBody.repToken}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", cookie },
+  body: JSON.stringify({ step: "acq.photos", sellerUnavailable: "yes" }),
+});
+const rewrittenTaskSubmitBody = await rewrittenTaskSubmit.json().catch(() => ({}));
+assert(rewrittenTaskSubmit.ok && rewrittenTaskSubmitBody.deal?.steps?.find((step) => step.key === "acq.photos")?.values?.sellerUnavailable === "yes", "rewritten /api/task submit can mark seller not available for photos");
+const rewrittenChecklistSubmit = await nativeFetch(`${rewriteBase}/api/checklist/${createdBody.repToken}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", cookie },
+  body: JSON.stringify({ step: "acq.openhouse", sellerUnavailable: "yes" }),
+});
+const rewrittenChecklistSubmitBody = await rewrittenChecklistSubmit.json().catch(() => ({}));
+assert(rewrittenChecklistSubmit.ok && rewrittenChecklistSubmitBody.deal?.steps?.find((step) => step.key === "acq.openhouse")?.values?.sellerUnavailable === "yes", "rewritten /api/checklist submit can mark seller not available for open house");
+await fetch(`${base}/api/deals/${createdBody.id}/tasks/${photos.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "" }),
+});
+await fetch(`${base}/api/deals/${createdBody.id}/tasks/${house.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "" }),
+});
+rewriteApp.close();
 
 const pdf = buildPdf(["ARV sheet", "419 W Pontiac St", "Property condition is filled out"]);
 const upload = new FormData();
@@ -1113,6 +1164,7 @@ assert(formatHandoffEmail(notesPushBody).text.includes("Additional Notes: Latest
 const page = await fetch(`${base}/task/${createdBody.repToken}`);
 assert(page.ok && (await page.text()).includes("LTD Process"), "rep link page is the app shell");
 const appSource = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+assert(appSource.includes("function dealWriteUrl") && appSource.includes("function checklistToken"), "checklist writes resolve a real rep token instead of an empty route token");
 assert(appSource.includes("if (error.status === 401)") && appSource.includes("await renderLock()"), "a signed-out rep link shows the sign-in screen");
 assert(!appSource.includes('error.status === 401 && state.route?.name !== "share"'), "sign-in after a rep link returns to that deal page");
 assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resend"), "the desk has no Resend TC Email button");
@@ -2164,6 +2216,18 @@ assert(!isLiveTestDealStreet("3200 W Grace Ln, Muncie, IN 47304"), "a real deal 
 assert(!isLiveTestDealStreet("2210 Inwood Court"), "a different Inwood street is not treated as the test deal");
 assert(!isLiveTestDealStreet("123 Main Ave"), "a different Main street is not treated as the test deal");
 assert(!isLiveTestDealStreet("1234 Main St"), "a nearby house number is not treated as the test deal");
+const survivingMain = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "123 main", hbsName: "Dakota", purchasePrice: "25000", dateUc: "2026-12-29" }),
+});
+const survivingMainBody = await survivingMain.json();
+const { seed } = await import("./seed.js");
+await seed();
+const afterSeedBoard = await fetch(`${base}/api/deals`).then((res) => res.json());
+assert(survivingMain.ok && afterSeedBoard.deals.some((deal) => deal.id === survivingMainBody.id), "startup no longer deletes a newly imported 123 main deal");
+const survivingLogin = await nativeFetch(`${base}/api/checklist/${survivingMainBody.repToken}/login`);
+assert(survivingLogin.ok, "a newly imported 123 main checklist token still resolves after startup");
 
 const keepDeal = await fetch(`${base}/api/deals`, {
   method: "POST",
