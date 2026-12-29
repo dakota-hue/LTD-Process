@@ -301,6 +301,14 @@ label { display: grid; gap: 0.35rem; font-size: 0.92rem; }
 }
 .notes-read { display: grid; gap: 0.3rem; }
 .notes-read p { margin: 0; white-space: pre-wrap; }
+.notes-status {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  letter-spacing: 0.01em;
+}
+.notes-status.saved { color: var(--success); }
+.notes-status.error { color: var(--destructive); }
 .photo-pick {
   display: inline-flex;
   align-items: center;

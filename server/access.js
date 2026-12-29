@@ -181,11 +181,19 @@ export function clearAccountSession(res) {
   res.setHeader("Set-Cookie", `${COOKIE}=; ${cookieFlags()}; Max-Age=0`);
 }
 
-function givenIntakeKey(req) {
-  const header = String(req.headers["x-intake-key"] || "");
+function bearerToken(req) {
   const authorization = String(req.headers.authorization || "");
-  const bearer = authorization.toLowerCase().startsWith("bearer ") ? authorization.slice(7).trim() : "";
-  return header || bearer;
+  return authorization.toLowerCase().startsWith("bearer ") ? authorization.slice(7).trim() : "";
+}
+
+function givenIntakeKey(req) {
+  const header = String(req.headers["x-intake-key"] || "").trim();
+  return header || bearerToken(req);
+}
+
+function givenResimpliSyncSecret(req) {
+  const header = String(req.headers["x-resimpli-sync-secret"] || "").trim();
+  return header || bearerToken(req);
 }
 
 export async function requireIntakeKey(req) {
@@ -199,9 +207,9 @@ export async function requireIntakeKey(req) {
 }
 
 export async function requireIntegrationKey(req) {
-  const expected = process.env.INTAKE_API_KEY?.trim() || "";
-  if (!expected) throw httpError(503, "Contract intake is not configured.");
-  const given = givenIntakeKey(req);
+  const expected = process.env.RESIMPLI_SYNC_WEBHOOK_SECRET?.trim() || "";
+  if (!expected) throw httpError(503, "REsimpli sync is not configured.");
+  const given = givenResimpliSyncSecret(req);
   if (!await allowRate(`integration-ip:${clientKey(req)}`, 40) || !await allowRate(`integration-key:${createHash("sha256").update(given).digest("hex")}`, 40)) {
     throw httpError(429, "Too many integration requests. Wait a few minutes.");
   }
@@ -474,6 +482,7 @@ export function isPublicAuthPath(routePath) {
   ) {
     return true;
   }
+  if (routePath === "/api/integrations/deals/pending-resimpli-sync") return true;
   if (/^\/api\/integrations\/deals\/\d+\/(contract|resimpli-sync)$/.test(routePath)) return true;
   if (/^\/api\/open-house\/cancel\/[a-z0-9._~-]+$/.test(routePath)) return true;
   if (/^\/api\/auth\/setup-link\/[a-z0-9._~-]+$/.test(routePath)) return true;

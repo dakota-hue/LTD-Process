@@ -1,5 +1,5 @@
 const app = document.querySelector("#app");
-const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, arvStatus: null, photoPick: {}, photoLoading: new Set(), housePick: {}, houseLoading: new Set(), openHouse: null, arvCheck: {}, photosCheck: {}, houseCancelConfirm: null, tcFilter: "" };
+const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, arvStatus: null, photoPick: {}, photoLoading: new Set(), housePick: {}, houseLoading: new Set(), openHouse: null, arvCheck: {}, photosCheck: {}, notesCheck: {}, houseCancelConfirm: null, tcFilter: "" };
 const TC_ACTIVE_CATEGORIES = [
   { name: "New Contracts", accent: "#cfe2f3" },
   { name: "Needs photos", accent: "#a4c2f4" },
@@ -24,6 +24,7 @@ const TC_CLOSED_CATEGORIES = [
 const TC_CATEGORIES = [...TC_ACTIVE_CATEGORIES, ...TC_CLOSED_CATEGORIES];
 const ARV_AUTOSAVE_MS = 400;
 const PHOTOS_AUTOSAVE_MS = 400;
+const NOTES_AUTOSAVE_MS = 1800;
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const money = (value) => (value === null || value === undefined || value === "" ? "" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(value)));
@@ -247,7 +248,11 @@ function shell(body, share = false, signedIn = true) {
     const input = document.querySelector(`[data-link="${button.dataset.saveLink}"][data-deal="${button.dataset.deal}"]`);
     if (input) saveLinkField(input);
   }));
-  document.querySelectorAll("[data-save-notes]").forEach((button) => button.addEventListener("click", () => saveNotes(button.dataset.saveNotes, button.dataset.share === "1")));
+  document.querySelectorAll("[data-save-notes]").forEach((button) => button.addEventListener("click", () => saveNotes(button.dataset.saveNotes, button.dataset.share === "1").catch(() => {})));
+  document.querySelectorAll("textarea[data-notes]").forEach((input) => {
+    input.addEventListener("input", () => queueNotesAutosave(input, false));
+    input.addEventListener("blur", () => queueNotesAutosave(input, true));
+  });
   document.querySelectorAll("[data-edit-link]").forEach((button) => button.addEventListener("click", () => {
     state.editing = { ...(state.editing || {}), [`${button.dataset.deal}:${button.dataset.editLink}`]: true };
     state.highlight = Number(button.dataset.deal);
@@ -485,10 +490,40 @@ function sentPipeline(deals) {
   `;
 }
 
+function captureNotesDrafts() {
+  const drafts = {};
+  document.querySelectorAll("textarea[data-notes]").forEach((input) => {
+    drafts[input.dataset.notes] = {
+      value: input.value,
+      start: input.selectionStart,
+      end: input.selectionEnd,
+      focused: document.activeElement === input,
+    };
+  });
+  return drafts;
+}
+
+function restoreNotesDrafts(drafts) {
+  Object.entries(drafts || {}).forEach(([dealId, draft]) => {
+    const input = document.querySelector(`textarea[data-notes="${dealId}"]`);
+    if (!input) return;
+    input.value = draft.value;
+    if (!draft.focused) return;
+    input.focus();
+    try {
+      input.setSelectionRange(draft.start, draft.end);
+    } catch {
+      // Some browsers reject selection restore on a rebuilt textarea.
+    }
+  });
+}
+
 function renderBoard() {
+  const notesDrafts = captureNotesDrafts();
   if (state.route.name === "share") {
     const deal = state.deals.find((item) => item.repToken === state.route.token) || state.deals[0];
     shell(deal ? `<div class="stack">${dealCard(deal, true)}</div>` : `<p class="empty">This checklist link is not on a deal.</p>`, true);
+    restoreNotesDrafts(notesDrafts);
     return;
   }
   const sentView = state.route.name === "sent";
@@ -532,8 +567,10 @@ function renderBoard() {
       toast(error.message);
     }
   });
+  restoreNotesDrafts(notesDrafts);
+  const notesFocused = document.activeElement?.matches?.("textarea[data-notes]");
   const focus = document.getElementById(`deal-${state.highlight}`);
-  if (focus) focus.scrollIntoView({ block: "center" });
+  if (focus && !notesFocused) focus.scrollIntoView({ block: "center" });
   showRememberedToast();
   queuePhotoAvailability();
   queueOpenHouseAvailability();
@@ -1244,16 +1281,81 @@ function safeLink(value) {
   }
 }
 
+function notesCheckState(dealId) {
+  const id = String(dealId);
+  if (!state.notesCheck[id]) {
+    const deal = state.deals.find((item) => String(item.id) === id);
+    state.notesCheck[id] = {
+      gen: 0,
+      timer: 0,
+      lastSaved: String(deal?.additionalNotes || "").trim(),
+      status: "",
+      pending: null,
+      inFlight: null,
+    };
+  }
+  return state.notesCheck[id];
+}
+
+function notesStatusLabel(status) {
+  if (status === "saving") return "Saving...";
+  if (status === "saved") return "Saved";
+  if (status === "error") return "Could not save";
+  return "";
+}
+
+function setNotesStatus(dealId, status) {
+  const check = notesCheckState(dealId);
+  check.status = status;
+  const node = document.querySelector(`[data-notes-status="${dealId}"]`);
+  if (!node) return;
+  node.className = `notes-status${status === "saved" ? " saved" : ""}${status === "error" ? " error" : ""}`;
+  node.textContent = notesStatusLabel(status);
+}
+
 function notesField(deal, share) {
   if (deal.sent) return "";
+  const check = notesCheckState(deal.id);
+  const status = notesStatusLabel(check.status);
   return `
     <section class="step">
-      <h2>Additional Notes</h2>
+      <h2>
+        <span>Additional Notes</span>
+        <span class="notes-status${check.status === "saved" ? " saved" : ""}${check.status === "error" ? " error" : ""}" data-notes-status="${deal.id}" aria-live="polite">${esc(status)}</span>
+      </h2>
       <p class="sub">Optional. Add anything TC should know about the property, seller, access, or deal.</p>
-      <textarea data-notes="${deal.id}" rows="4" maxlength="4000" placeholder="Optional notes for TC">${esc(deal.additionalNotes || "")}</textarea>
+      <textarea data-notes="${deal.id}" data-share="${share ? "1" : ""}" rows="4" maxlength="4000" placeholder="Optional notes for TC">${esc(deal.additionalNotes || "")}</textarea>
       <button class="ghost save-link" type="button" data-save-notes="${deal.id}" data-share="${share ? "1" : ""}">Save notes</button>
     </section>
   `;
+}
+
+function queueNotesAutosave(input, immediate) {
+  const dealId = String(input.dataset.notes || "");
+  const check = notesCheckState(dealId);
+  if (check.timer) clearTimeout(check.timer);
+  const share = input.dataset.share === "1";
+  const run = () => {
+    check.timer = 0;
+    saveNotes(dealId, share).catch(() => {});
+  };
+  if (immediate) {
+    check.timer = 0;
+    run();
+    return;
+  }
+  check.timer = setTimeout(run, NOTES_AUTOSAVE_MS);
+}
+
+async function flushDealNotes(dealId, share) {
+  const input = document.querySelector(`textarea[data-notes="${dealId}"]`);
+  if (!input) return;
+  const check = notesCheckState(dealId);
+  if (check.timer) {
+    clearTimeout(check.timer);
+    check.timer = 0;
+  }
+  await saveNotes(dealId, share);
 }
 
 function arvStatusLine(deal) {
@@ -1769,22 +1871,71 @@ async function saveLinkField(input) {
 }
 
 async function saveNotes(dealId, share) {
-  const input = document.querySelector(`[data-notes="${dealId}"]`);
+  const input = document.querySelector(`textarea[data-notes="${dealId}"]`);
   if (!input) return;
-  const url = share ? `/api/checklist/${state.route.token}/notes` : `/api/deals/${dealId}/notes`;
-  try {
-    const { data } = await api(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ additionalNotes: input.value }),
-    });
-    state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
-    if (!state.deals.some((deal) => deal.id === data.id)) state.deals.unshift(data);
-    toast(data.additionalNotes ? "Notes saved" : "Notes cleared");
-    renderBoard();
-  } catch (error) {
-    toast(error.message);
+  const check = notesCheckState(dealId);
+  if (check.timer) {
+    clearTimeout(check.timer);
+    check.timer = 0;
   }
+  const text = input.value.trim();
+  if (check.inFlight && check.pending === text) {
+    await check.inFlight;
+    return;
+  }
+  if (text === check.lastSaved && !(check.inFlight && check.pending !== text)) {
+    if (check.inFlight) await check.inFlight;
+    const current = document.querySelector(`textarea[data-notes="${dealId}"]`);
+    if (current && current.value.trim() === check.lastSaved && check.status !== "error") {
+      if (check.status === "saving") setNotesStatus(dealId, "saved");
+    }
+    return;
+  }
+  const gen = ++check.gen;
+  check.pending = text;
+  setNotesStatus(dealId, "saving");
+  const url = share ? `/api/checklist/${state.route.token}/notes` : `/api/deals/${dealId}/notes`;
+  const work = (async () => {
+    try {
+      const { data } = await api(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ additionalNotes: text }),
+      });
+      if (notesCheckState(dealId).gen !== gen) {
+        const current = document.querySelector(`textarea[data-notes="${dealId}"]`);
+        const staleSaved = String(data.additionalNotes || "").trim();
+        if (current && current.value.trim() !== staleSaved) {
+          notesCheckState(dealId).lastSaved = staleSaved;
+          saveNotes(dealId, share).catch(() => {});
+        }
+        return;
+      }
+      const saved = String(data.additionalNotes || "").trim();
+      check.lastSaved = saved;
+      state.deals = state.deals.map((deal) => deal.id === data.id ? { ...deal, additionalNotes: data.additionalNotes || "" } : deal);
+      if (!state.deals.some((deal) => deal.id === data.id)) state.deals.unshift(data);
+      const current = document.querySelector(`textarea[data-notes="${dealId}"]`);
+      if (current && current.value.trim() !== saved) {
+        setNotesStatus(dealId, "");
+        return;
+      }
+      setNotesStatus(dealId, "saved");
+    } catch (error) {
+      if (notesCheckState(dealId).gen !== gen) return;
+      setNotesStatus(dealId, "error");
+      toast(error.message);
+      throw error;
+    } finally {
+      const latest = notesCheckState(dealId);
+      if (latest.gen === gen) {
+        latest.inFlight = null;
+        latest.pending = null;
+      }
+    }
+  })();
+  check.inFlight = work;
+  await work;
 }
 
 async function changeRep(select) {
@@ -1800,10 +1951,26 @@ async function changeRep(select) {
 }
 
 async function markSent(event) {
-  const id = event.currentTarget.dataset.send;
-  const share = event.currentTarget.dataset.share === "1";
+  const button = event.currentTarget;
+  const id = button.dataset.send;
+  const share = button.dataset.share === "1";
+  button.disabled = true;
+  try {
+    await flushDealNotes(id, share);
+  } catch (error) {
+    button.disabled = !button.classList.contains("ready");
+    toast(error.message);
+    return;
+  }
   const sentUrl = share ? `/api/checklist/${state.route.token}/sent` : `/api/deals/${id}/sent`;
-  const { data } = await api(sentUrl, { method: "POST" });
+  let data;
+  try {
+    ({ data } = await api(sentUrl, { method: "POST" }));
+  } catch (error) {
+    button.disabled = !button.classList.contains("ready");
+    toast(error.message);
+    return;
+  }
   state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
   state.highlight = null;
   state.expandedSent.delete(data.id);
