@@ -299,8 +299,28 @@ function prettyDate(value) {
   return `${Number(match[2])}/${Number(match[3])}/${match[1]}`;
 }
 
+function hiddenReps() {
+  return new Set(["AE", "DA", "AE & DA", "Devin", "Nadine", "Ryan"]);
+}
+
+function listedReps() {
+  const hidden = hiddenReps();
+  const names = [];
+  const seen = new Set();
+  const add = (name) => {
+    const clean = String(name || "").trim();
+    if (!clean || hidden.has(clean) || seen.has(clean.toLowerCase())) return;
+    seen.add(clean.toLowerCase());
+    names.push(clean);
+  };
+  const roster = state.reps.length ? state.reps : ["Andrew", "LTD", "Kane", "Jonny", "Mike", "Dominick", "Dakota", "Rocelie", "Daphne"];
+  for (const name of roster) add(name);
+  for (const deal of state.deals) add(deal.rep);
+  return names;
+}
+
 function dealCard(deal, share = false, nested = false) {
-  const reps = (state.reps.length ? state.reps : ["Andrew", "Dominick", "Jonny", "Dakota"]).filter((rep) => !["AE", "DA", "AE & DA"].includes(rep));
+  const reps = listedReps();
   const progress = deal.sent ? "Sent to TC" : deal.ready ? "3/3 Ready for TC" : `${deal.complete}/3`;
   const secondary = [
     detail("Buyer", deal.buyer),
@@ -545,8 +565,7 @@ function renderBoard() {
   }
   const sentView = state.route.name === "sent";
   const deals = sentView ? sentDeals() : activeDeals();
-  const hidden = new Set(["AE", "DA", "AE & DA", "Devin", "Nadine", "Ryan"]);
-  const reps = ["all", ...new Set(state.deals.map((deal) => deal.rep).filter((rep) => rep && !hidden.has(rep)))];
+  const reps = ["all", ...listedReps()];
   shell(`
     <div class="page-head">
       <div>
