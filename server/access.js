@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { one, run } from "./db.js";
 import { dealByRepToken, emailForRep, httpError } from "./logic.js";
-import { HBS_EMAIL } from "./fields.js";
+import { HBS_EMAIL, isDeskManagerEmail } from "./fields.js";
 
 const COOKIE = "ltd_session";
 const WEEK = 14 * 24 * 60 * 60;
@@ -318,7 +318,7 @@ async function saveRepPassword({ name, email, hbsName, password, allowReset }) {
     throw httpError(409, "This login is already set up. Sign in instead.");
   }
   if (existing) {
-    const role = existing.role === "manager" ? "manager" : "team";
+    const role = existing.role === "manager" || isDeskManagerEmail(clean) ? "manager" : "team";
     const linked = role === "manager" ? "" : (String(hbsName || existing.hbs_name || "").trim());
     await run(
       "UPDATE users SET name = ?, role = ?, title = ?, hbs_name = ?, password_hash = ?, password_salt = ? WHERE id = ?",
@@ -326,9 +326,10 @@ async function saveRepPassword({ name, email, hbsName, password, allowReset }) {
     );
     return existing.id;
   }
+  const role = isDeskManagerEmail(clean) ? "manager" : "team";
   const info = await run(
-    "INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code, password_hash, password_salt) VALUES (?, ?, 'team', 'Team', ?, '', '', ?, ?)",
-    [display, clean, String(hbsName || "").trim(), secret.hash, secret.salt],
+    "INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code, password_hash, password_salt) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)",
+    [display, clean, role, role === "manager" ? "Manager" : "Team", role === "manager" ? "" : String(hbsName || "").trim(), role === "manager" ? "Rocelie" : "", secret.hash, secret.salt],
   );
   return Number(info.lastInsertRowid);
 }
@@ -338,9 +339,8 @@ export async function taskLoginStatus(token) {
   const name = String(deal.hbs_name || "").trim();
   const email = cleanEmail(await emailForRep(name, deal.acquisitions_rep_email));
   const user = email ? await userByEmail(email) : null;
-  const manager = user?.role === "manager";
   return {
-    needsSetup: !!email && !hasPassword(user) && !manager,
+    needsSetup: !!email && !hasPassword(user),
     name,
     email,
   };
@@ -352,24 +352,6 @@ export function publicTaskLoginStatus(status) {
     name: String(status?.name || ""),
     email: String(status?.email || ""),
   };
-}
-
-export async function completeTaskSetup(req, res, token) {
-  if (!await allowRate(`task-setup:${clientKey(req)}`, 5)) throw httpError(429, "Too many attempts. Wait a few minutes.");
-  const status = await taskLoginStatus(token);
-  if (!status.needsSetup) throw httpError(409, "This login is already set up. Sign in instead.");
-  const password = requireMatchingPassword(req.body?.password, req.body?.confirm ?? req.body?.passwordConfirm);
-  const name = String(req.body?.name || status.name || "").trim() || status.name;
-  const userId = await saveRepPassword({
-    name,
-    email: status.email,
-    hbsName: status.name,
-    password,
-    allowReset: false,
-  });
-  await setSession(res, userId);
-  const user = await one("SELECT id, name, email, role, title, hbs_name FROM users WHERE id = ?", [userId]);
-  return user;
 }
 
 async function issueAuthToken(email, purpose) {

@@ -13,7 +13,6 @@ import {
   addTeamAccount,
   claimAuthLink,
   clearAccountSession,
-  completeTaskSetup,
   contractPdf,
   isFileToken,
   isPublicAuthPath,
@@ -494,10 +493,9 @@ export async function buildApp() {
       await requireLoginStatusBudget(req);
       res.json(publicTaskLoginStatus(await taskLoginStatus(req.params.token)));
     }));
-    app.post(`${prefix}/:token/setup`, asyncRoute(async (req, res) => {
-      const account = await completeTaskSetup(req, res, req.params.token);
-      res.json({ ok: true, account: publicActor(account) });
-    }));
+    app.post(`${prefix}/:token/setup`, (_req, res) => {
+      res.status(404).json({ error: "Not found." });
+    });
     app.get(`${prefix}/:token`, asyncRoute(async (req, res) => {
       await requireFileBudget(req);
       const deal = await dealByRepToken(req.params.token);
@@ -833,7 +831,7 @@ export async function buildApp() {
     req.on("close", () => listeners.delete(res));
   });
 
-  app.get(/^\/task\/[^/]+\/?$/, (_req, res) => {
+  app.get(/^\/(task|checklist)\/[^/]+\/?$/, (_req, res) => {
     res.sendFile(path.join(__dirname, "..", "public", "index.html"));
   });
 

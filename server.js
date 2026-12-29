@@ -35,7 +35,8 @@ function sendHome(_req, res) {
 }
 
 app.get("/", sendHome);
-app.get(/^\/task\/[^/]+\/?$/, sendHome);
+app.get(/^\/(task|checklist)\/[^/]+\/?$/, sendHome);
+app.get(/^\/setup\/[^/]+\/?$/, sendHome);
 app.use(express.static(path.join(root, "public"), { index: false }));
 
 app.use((req, res, next) => {
