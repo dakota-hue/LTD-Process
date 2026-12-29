@@ -254,7 +254,12 @@ const sentBody = await sent.json();
 assert(sent.ok && sentBody.sent && sentBody.sentAt, "mark sent to TC stays in the app");
 assert(sentBody.emailStatus?.sent === false && /Resend API key/.test(sentBody.emailStatus.reason || ""), "push to TC reports that the handoff email is not configured");
 assert(sent.ok && sentBody.sent && sentBody.resimpliSyncStatus === "pending", "missing REsimpli webhook config still marks Push to TC pending");
-const { formatHandoffEmail } = await import("./handoff-email.js");
+const { formatHandoffEmail, handoffRecipient } = await import("./handoff-email.js");
+delete process.env.TC_HANDOFF_EMAIL;
+assert(handoffRecipient() === "rocelie@selltoltd.com", "Push to TC handoff email defaults to Rocelie");
+process.env.TC_HANDOFF_EMAIL = "  override-tc@example.com  ";
+assert(handoffRecipient() === "override-tc@example.com", "TC_HANDOFF_EMAIL overrides the default handoff recipient");
+delete process.env.TC_HANDOFF_EMAIL;
 const photosOnlyMail = formatHandoffEmail(photosOnlySaved);
 assert(photosOnlyMail.text.includes("Photos: Provided via Photos link") && photosOnlyMail.text.includes("Photos link: https://photos.example.com/link-only"), "the TC handoff email shows Photos provided via the Photos link when no date was booked");
 const houseMail = formatHandoffEmail({
@@ -326,6 +331,8 @@ process.env.RESEND_API_KEY = "re_test_key";
 resetHandoffDomainCache();
 let domainLookups = 0;
 let lastFrom = "";
+let lastTo = "";
+let lastAttachments = [];
 globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
   if (target.startsWith("https://api.resend.com/domains")) {
@@ -340,7 +347,10 @@ globalThis.fetch = async (url, options = {}) => {
     }), { status: 200, headers: { "Content-Type": "application/json" } });
   }
   if (target.startsWith("https://api.resend.com/emails")) {
-    lastFrom = JSON.parse(options.body || "{}").from || "";
+    const payload = JSON.parse(options.body || "{}");
+    lastFrom = payload.from || "";
+    lastTo = Array.isArray(payload.to) ? payload.to[0] || "" : String(payload.to || "");
+    lastAttachments = Array.isArray(payload.attachments) ? payload.attachments : [];
     return new Response(JSON.stringify({
       statusCode: 403,
       name: "validation_error",
@@ -353,7 +363,36 @@ const rejected = await fetch(`${base}/api/deals/${mockedBody.id}/sent`, { method
 const rejectedBody = await rejected.json();
 assert(rejected.ok && rejectedBody.sent, "a Resend rejection still leaves the deal pushed to TC");
 assert(lastFrom === "LTD Process <deals@selltoltd.com>", "a verified selltoltd.com domain is used as the from address");
+assert(lastTo === "rocelie@selltoltd.com", "Push to TC sends the handoff email to Rocelie");
 assert(domainLookups === 1, "verified domains are looked up before sending");
+const attachPdf = buildPdf(["Signed contract", "18 Attach Mail St"]);
+const attachIntake = await fetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "x-intake-key": process.env.INTAKE_API_KEY },
+  body: JSON.stringify({
+    property_address: "18 Attach Mail St",
+    acquisitions_rep: "Andrew",
+    docusign_envelope_id: "ENV-ATTACH-MAIL",
+    signed_contract_pdf_base64: Buffer.from(attachPdf).toString("base64"),
+    signed_contract_filename: "attach-contract.pdf",
+  }),
+});
+const attachBody = await attachIntake.json();
+await fetch(`${base}/api/deals/${attachBody.deal.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    arvSheetUrl: "https://docs.google.com/spreadsheets/d/attach-arv",
+    photosUrl: "https://photos.example.com/attach",
+  }),
+});
+await fetch(`${base}/api/deals/${attachBody.deal.id}/tasks/${attachBody.deal.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ asked: "yes" }),
+});
+await fetch(`${base}/api/deals/${attachBody.deal.id}/sent`, { method: "POST" });
+assert(lastTo === "rocelie@selltoltd.com" && lastAttachments.some((item) => item.filename && item.content), "the TC handoff email keeps the signed contract PDF attached");
 assert(
   rejectedBody.emailStatus?.sent === false
     && /Resend rejected the handoff email \(403\)/.test(rejectedBody.emailStatus.reason || "")
@@ -1056,6 +1095,7 @@ const appSource = fs.readFileSync(new URL("../public/app.js", import.meta.url), 
 assert(appSource.includes("if (error.status === 401)") && appSource.includes("await renderLock()"), "a signed-out rep link shows the sign-in screen");
 assert(!appSource.includes('error.status === 401 && state.route?.name !== "share"'), "sign-in after a rep link returns to that deal page");
 assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resend"), "the desk has no Resend TC Email button");
+assert(appSource.includes("handoff email sent to ${status.to}") && !appSource.includes("dakota@selltoltd.com") && !appSource.includes("sent to Dakota"), "Push to TC confirmation uses the actual handoff recipient");
 assert(!appSource.includes("Create manager account") && !appSource.includes("setupCode"), "the desk shows only the normal sign-in page");
 assert(appSource.includes("Create your LTD Process login") && appSource.includes("First time here? Set up your login") && appSource.includes("Forgot Password"), "the desk offers first-time setup and password reset");
 assert(appSource.includes("Sent to TC Docs") && appSource.includes("sent-deal") && appSource.includes("collapsed"), "pushed deals move into a collapsed Sent to TC Docs tab");
@@ -1760,7 +1800,7 @@ assert(noContract.status === 404, "the contract endpoint returns 404 when no sig
 const webhookCalls = [];
 let webhookMode = "ok";
 process.env.RESIMPLI_SYNC_WEBHOOK_URL = "https://resimpli-sync.test/webhook";
-process.env.RESIMPLI_SYNC_WEBHOOK_SECRET = "resimpli-test-secret";
+process.env.RESIMPLI_SYNC_WEBHOOK_SECRET = "  resimpli-test-secret  ";
 process.env.RESIMPLI_SYNC_RETRY_MS = "20";
 const resimpliFetch = globalThis.fetch;
 globalThis.fetch = async (url, options = {}) => {
@@ -1838,18 +1878,18 @@ const pendingPushBody = await pendingPush.json();
 assert(pendingPush.ok && pendingPushBody.sent && pendingPushBody.resimpliSyncStatus === "pending", "Push to TC marks REsimpli sync pending");
 assert(await waitFor(() => webhookCalls.some((call) => call.body.dealId === String(pendingDeal.id))), "Push to TC posts the REsimpli webhook");
 const pendingCall = webhookCalls.find((call) => call.body.dealId === String(pendingDeal.id));
-assert(pendingCall.method === "POST" && pendingCall.contentType.includes("application/json") && !pendingCall.authorization, "the REsimpli webhook uses JSON and does not send bearer auth");
+assert(pendingCall.method === "POST" && pendingCall.contentType.includes("application/json") && pendingCall.authorization === "Bearer resimpli-test-secret", "the REsimpli webhook uses JSON and sends Authorization Bearer with the trimmed secret");
 assert(pendingCall.rawBody === JSON.stringify(pendingCall.body) && pendingCall.rawBody.includes(`"dealId":"${pendingDeal.id}"`), "the REsimpli webhook sends the exact serialized JSON body");
 {
   const { createHmac } = await import("node:crypto");
   const match = /^t=(\d+),v1=([0-9a-f]+)$/.exec(pendingCall.signature);
-  const expected = match ? createHmac("sha256", process.env.RESIMPLI_SYNC_WEBHOOK_SECRET).update(`${match[1]}.${pendingCall.rawBody}`).digest("hex") : "";
+  const expected = match ? createHmac("sha256", "resimpli-test-secret").update(`${match[1]}.${pendingCall.rawBody}`).digest("hex") : "";
   assert(!!match && match[2] === expected, "the REsimpli webhook signs the timestamp and exact body");
 }
 assert(pendingCall.body.event === "deal_pushed_to_tc" && pendingCall.body.address === "31 REsimpli Sync Ave" && pendingCall.body.sellerName === "REsimpli Seller" && pendingCall.body.sellerEmail === "seller@example.com", "the REsimpli webhook payload includes deal and seller fields");
 assert(pendingCall.body.contractDownloadUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${pendingDeal.id}/contract` && pendingCall.body.callbackUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${pendingDeal.id}/resimpli-sync`, "the REsimpli webhook uses the public app origin for contract and callback URLs");
 assert(pendingCall.body.contractFilename === "31 REsimpli Sync Ave Signed Contract.pdf" && pendingCall.body.photosLink === "https://photos.example.com/resimpli", "the REsimpli webhook includes the stored contract filename and photos link");
-assert(!pendingCall.rawBody.includes(process.env.RESIMPLI_SYNC_WEBHOOK_SECRET) && !pendingCall.signature.includes(process.env.RESIMPLI_SYNC_WEBHOOK_SECRET), "the webhook secret is not sent in the body or signature header");
+assert(!pendingCall.rawBody.includes("resimpli-test-secret") && !pendingCall.signature.includes("resimpli-test-secret") && pendingCall.authorization.includes("resimpli-test-secret"), "the webhook secret is sent only in Authorization and is not in the body or signature header");
 
 const retryDeal = await readyResimpliDeal("32 REsimpli Retry Ave", { envelope: "ENV-RESIMPLI-RETRY" });
 webhookMode = "fail-once";
