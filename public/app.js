@@ -1,5 +1,6 @@
 const app = document.querySelector("#app");
-const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, photoPick: {}, photoLoading: new Set() };
+const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, photoPick: {}, photoLoading: new Set(), openHouse: null };
+const OPEN_HOUSE_CALENDLY = "https://calendly.com/ltdpropertygroupfortwayne/dispo-open-house-schedule";
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const money = (value) => (value === null || value === undefined || value === "" ? "" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(value)));
@@ -108,6 +109,7 @@ function shell(body, share = false, signedIn = true) {
       </div>
     </header>
     <main class="wrap">${body}</main>
+    ${openHouseModal()}
   `;
   document.querySelector("#logout")?.addEventListener("click", async () => {
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
@@ -147,6 +149,15 @@ function shell(body, share = false, signedIn = true) {
     renderBoard();
   }));
   document.querySelectorAll("[data-photo-clear]").forEach((button) => button.addEventListener("click", () => clearPhotoDate(button)));
+  document.querySelectorAll("[data-house-open]").forEach((button) => button.addEventListener("click", () => openOpenHouseModal(button)));
+  document.querySelectorAll("[data-house-close]").forEach((button) => button.addEventListener("click", closeOpenHouseModal));
+  document.querySelectorAll("[data-house-when]").forEach((input) => input.addEventListener("change", () => saveOpenHouseTime(input)));
+  document.querySelectorAll("[data-house-asked]").forEach((button) => button.addEventListener("click", () => markOpenHouseAsked(button)));
+  document.querySelectorAll("[data-house-clear]").forEach((button) => button.addEventListener("click", () => clearOpenHouse(button)));
+  document.querySelector(".house-modal")?.addEventListener("click", (event) => {
+    if (event.target.classList.contains("house-modal")) closeOpenHouseModal();
+  });
+  listenForCalendly();
   document.querySelectorAll("[data-link]").forEach((input) => {
     input.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") return;
@@ -345,21 +356,162 @@ function stepCard(deal, step, index, share) {
       </section>
     `;
   }
-  const title = "Open House Scheduled?";
   return `
     <section class="step">
-      <h2><span><i class="num">${index + 1}</i>${title}</span>${step.done ? `<span class="check">Complete</span>` : ""}</h2>
-      <div class="toggles">
-        <button class="toggle ${yes ? "on-yes" : ""}" type="button" data-choice="yes" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Yes</button>
-        <button class="toggle ${no ? "on-no" : ""}" type="button" data-choice="no" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">No</button>
-      </div>
-      ${yes ? `<label>Date and time<input data-when="${step.id}" data-deal="${deal.id}" data-key="${step.key}" data-share="${share ? "1" : ""}" type="datetime-local" value="${esc(step.values.datetime)}" /></label>` : ""}
-      ${no ? `<p class="sub">Did you ask?</p><div class="toggles">
-        <button class="toggle ${step.values.asked === "yes" ? "on-yes" : ""}" type="button" data-choice="asked-yes" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Yes</button>
-        <button class="toggle ${step.values.asked === "no" ? "on-no" : ""}" type="button" data-choice="asked-no" data-step="${step.id}" data-key="${step.key}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">No</button>
-      </div>` : ""}
+      <h2><span><i class="num">${index + 1}</i>Open House</span>${step.done ? `<span class="check">Complete</span>` : ""}</h2>
+      ${openHouseBlock(deal, step, share)}
     </section>
   `;
+}
+
+function openHouseScheduled(step) {
+  return !!String(step?.values?.datetime || "").trim();
+}
+
+function openHouseAsked(step) {
+  return step?.values?.asked === "yes" || step?.values?.asked === "no" || step?.values?.answer === "no";
+}
+
+function openHouseBlock(deal, step, share) {
+  const editing = state.openHouse?.dealId === deal.id && state.openHouse?.editing;
+  if (openHouseScheduled(step) && !editing) {
+    return `
+      <div class="photo-booked">
+        <span class="photo-when">${esc(formatBookedLabel(step.values.datetime) || step.values.datetime)}</span>
+        <span class="photo-invite">Open house scheduled</span>
+        <button class="ghost" type="button" data-house-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" data-edit="1">Change</button>
+        <button class="linkish photo-clear" type="button" data-house-clear="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Clear</button>
+      </div>
+    `;
+  }
+  if (openHouseAsked(step) && !editing && !state.openHouse?.needsTime) {
+    return `
+      <div class="photo-booked">
+        <span class="photo-when">Asked seller, not scheduled yet</span>
+        <button class="ghost" type="button" data-house-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Schedule open house</button>
+        <button class="linkish photo-clear" type="button" data-house-clear="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Clear</button>
+      </div>
+    `;
+  }
+  return `
+    <button class="photo-pick" type="button" data-house-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Schedule open house</button>
+    <div class="house-manual">
+      <label>Date and time<input data-house-when="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" type="datetime-local" value="${esc(step.values.datetime || "")}" /></label>
+      <button class="linkish" type="button" data-house-asked="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Asked seller, not scheduled yet</button>
+    </div>
+  `;
+}
+
+function calendlyEmbedUrl() {
+  const url = new URL(OPEN_HOUSE_CALENDLY);
+  url.searchParams.set("hide_gdpr_banner", "1");
+  url.searchParams.set("background_color", "0f172a");
+  url.searchParams.set("text_color", "f8fafc");
+  url.searchParams.set("primary_color", "38bdf8");
+  url.searchParams.set("embed_type", "Inline");
+  url.searchParams.set("embed_domain", location.hostname);
+  if (state.me?.name) url.searchParams.set("name", state.me.name);
+  if (state.me?.email) url.searchParams.set("email", state.me.email);
+  return url.toString();
+}
+
+function openHouseModal() {
+  const modal = state.openHouse;
+  if (!modal?.open) return "";
+  const deal = state.deals.find((item) => item.id === modal.dealId);
+  const step = deal?.steps?.find((item) => item.key === "acq.openhouse");
+  const needsTime = modal.needsTime || (modal.scheduled && !openHouseScheduled(step));
+  return `
+    <div class="house-modal" role="dialog" aria-modal="true" aria-label="Schedule open house">
+      <div class="house-drawer">
+        <div class="house-drawer-head">
+          <strong>Schedule open house</strong>
+          <a class="linkish" href="${OPEN_HOUSE_CALENDLY}" target="_blank" rel="noopener noreferrer">Open in new tab</a>
+          <button class="ghost" type="button" data-house-close>Close</button>
+        </div>
+        ${modal.scheduled ? `<p class="house-confirm">Open house scheduled.</p>` : ""}
+        ${needsTime ? `<label class="house-time">Confirm date and time<input data-house-when="${step?.id || ""}" data-deal="${modal.dealId}" data-share="${modal.share ? "1" : ""}" type="datetime-local" value="${esc(step?.values?.datetime || "")}" /></label>` : ""}
+        <iframe class="house-frame" title="Dispo open house schedule" src="${esc(calendlyEmbedUrl())}"></iframe>
+      </div>
+    </div>
+  `;
+}
+
+function openOpenHouseModal(button) {
+  state.openHouse = {
+    open: true,
+    dealId: Number(button.dataset.deal),
+    stepId: button.dataset.step,
+    share: button.dataset.share === "1",
+    editing: button.dataset.edit === "1",
+    scheduled: false,
+    needsTime: false,
+  };
+  state.highlight = Number(button.dataset.deal);
+  renderBoard();
+}
+
+function closeOpenHouseModal() {
+  state.openHouse = null;
+  renderBoard();
+}
+
+function listenForCalendly() {
+  if (window.__ltdCalendlyListen) return;
+  window.__ltdCalendlyListen = true;
+  window.addEventListener("message", onCalendlyMessage);
+}
+
+function calendlyStart(payload) {
+  return payload?.event?.start_time || payload?.event?.startTime || payload?.start_time || payload?.startTime || "";
+}
+
+function toDatetimeLocal(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(text)) return text;
+  const instant = new Date(text);
+  if (Number.isNaN(instant.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Indiana/Indianapolis",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(instant);
+  const pick = (type) => parts.find((part) => part.type === type)?.value || "";
+  return `${pick("year")}-${pick("month")}-${pick("day")}T${pick("hour")}:${pick("minute")}`;
+}
+
+async function onCalendlyMessage(event) {
+  if (!String(event.origin || "").includes("calendly.com")) return;
+  if (event.data?.event !== "calendly.event_scheduled") return;
+  const modal = state.openHouse;
+  if (!modal?.dealId) return;
+  const start = toDatetimeLocal(calendlyStart(event.data.payload || {}));
+  if (start) {
+    state.openHouse = null;
+    await saveStep(modal.dealId, modal.stepId, "acq.openhouse", { answer: "yes", datetime: start, calendly: "scheduled" }, null, modal.share);
+    return;
+  }
+  state.openHouse = { ...modal, scheduled: true, needsTime: true, open: true };
+  renderBoard();
+}
+
+async function saveOpenHouseTime(input) {
+  if (!input.value) return;
+  if (state.openHouse) state.openHouse = null;
+  await saveStep(input.dataset.deal, input.dataset.houseWhen, "acq.openhouse", { answer: "yes", datetime: input.value }, null, input.dataset.share === "1");
+}
+
+async function markOpenHouseAsked(button) {
+  await saveStep(button.dataset.deal, button.dataset.step, "acq.openhouse", { asked: "yes" }, null, button.dataset.share === "1");
+}
+
+async function clearOpenHouse(button) {
+  await saveStep(button.dataset.deal, button.dataset.step, "acq.openhouse", { clear: true }, null, button.dataset.share === "1");
 }
 
 function photoPickState(dealId) {
