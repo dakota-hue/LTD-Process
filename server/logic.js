@@ -32,6 +32,7 @@ import {
   DAY_FULL,
   SLOT_UNAVAILABLE as OPEN_HOUSE_SLOT_UNAVAILABLE,
   bookOpenHouseSlot,
+  calendarConfigured as openHouseCalendarConfigured,
   cancelOpenHouseSlot,
   etDateFromIso,
   formatOpenHouseBadge,
@@ -1130,7 +1131,7 @@ async function clearOpenHouseSchedule(deal, gateState) {
     await cancelOpenHouseSlot(deal.open_house_calendar_event_id);
   }
   await run(
-    "UPDATE deals SET open_house_calendar_event_id = NULL, open_house_slot_start_iso = NULL, updated_at = ? WHERE id = ?",
+    "UPDATE deals SET open_house_calendar_event_id = NULL, open_house_slot_start_iso = NULL, open_house_cancel_token = NULL, updated_at = ? WHERE id = ?",
     [nowIso(), deal.id],
   );
   gateState.openHouseSlotStartIso = "";
@@ -1213,9 +1214,12 @@ async function applyOpenHouseSchedule(deal, previous, gateState, incoming = {}) 
   }
   if (!booked.ok || !booked.eventId) throw openHouseCalendarUnavailableError();
   const savedStart = parseOpenHouseSlot(booked.start) || startIso;
+  const cancelToken = (!deal.open_house_cancel_token || deal.open_house_canceled_at)
+    ? strongOpenHouseCancelToken()
+    : deal.open_house_cancel_token;
   await run(
-    "UPDATE deals SET open_house_calendar_event_id = ?, open_house_slot_start_iso = ?, updated_at = ? WHERE id = ?",
-    [String(booked.eventId), savedStart, nowIso(), deal.id],
+    "UPDATE deals SET open_house_calendar_event_id = ?, open_house_slot_start_iso = ?, open_house_cancel_token = ?, open_house_canceled_at = NULL, open_house_canceled_note = NULL, open_house_canceled_slot_start_iso = NULL, updated_at = ? WHERE id = ?",
+    [String(booked.eventId), savedStart, cancelToken, nowIso(), deal.id],
   );
   gateState.datetime = formatLocalDatetime(savedStart);
   gateState.openHouseSlotStartIso = savedStart;
@@ -1520,6 +1524,14 @@ export function strongRepToken() {
   return crypto.randomBytes(24).toString("base64url");
 }
 
+export function strongOpenHouseCancelToken() {
+  return crypto.randomBytes(32).toString("base64url");
+}
+
+export function isOpenHouseCancelToken(value) {
+  return /^[A-Za-z0-9_-]{32,128}$/.test(String(value || ""));
+}
+
 export async function upgradeRepTokens() {
   const rows = await many("SELECT id, rep_token FROM deals");
   for (const row of rows) {
@@ -1600,6 +1612,10 @@ export async function acqView(dealId, scopeToken = "") {
     openHouseCalendarEventId: deal.open_house_calendar_event_id || "",
     openHouseSlotStartIso: deal.open_house_slot_start_iso || "",
     openHouseSlotLabel: formatOpenHouseBadge(deal.open_house_slot_start_iso) || formatOpenHouseBadge(parseOpenHouseSlot(steps.find((step) => step.key === "acq.openhouse")?.values?.datetime)),
+    openHouseCanceledAt: deal.open_house_canceled_at || "",
+    openHouseCanceledNote: deal.open_house_canceled_note || "",
+    openHouseCanceledSlotStartIso: deal.open_house_canceled_slot_start_iso || "",
+    openHouseCanceledSlotLabel: formatOpenHouseBadge(deal.open_house_canceled_slot_start_iso) || "",
     complete,
     total: steps.length || 3,
     ready: complete === 3 && !sent,
@@ -1818,6 +1834,92 @@ export async function importSignedContract(input, pdf) {
   return { deal: await acqView(created.id), rep_link: `/task/${created.repToken}`, created: true };
 }
 
+function publicOpenHouseCancelView(deal) {
+  const canceled = !!deal.open_house_canceled_at && !deal.open_house_calendar_event_id;
+  const slot = deal.open_house_slot_start_iso || deal.open_house_canceled_slot_start_iso || "";
+  return {
+    address: deal.street || "",
+    when: formatOpenHouseBadge(slot) || formatLocalDatetime(parseOpenHouseSlot(slot) || slot) || "",
+    canceled,
+    active: !!deal.open_house_calendar_event_id,
+  };
+}
+
+export async function ensureOpenHouseCancelToken(dealId) {
+  const deal = await loadDeal(dealId);
+  if (!deal.open_house_calendar_event_id && !deal.open_house_canceled_at) return "";
+  if (isOpenHouseCancelToken(deal.open_house_cancel_token)) return deal.open_house_cancel_token;
+  const token = strongOpenHouseCancelToken();
+  await run("UPDATE deals SET open_house_cancel_token = ? WHERE id = ?", [token, deal.id]);
+  return token;
+}
+
+export async function openHouseCancelByToken(token) {
+  if (!isOpenHouseCancelToken(token)) throw httpError(404, "This cancel link is not valid.");
+  const deal = await one("SELECT * FROM deals WHERE open_house_cancel_token = ?", [String(token)]);
+  if (!deal) throw httpError(404, "This cancel link is not valid.");
+  return { dealId: deal.id, view: publicOpenHouseCancelView(deal) };
+}
+
+export async function cancelDealOpenHouse(dealId, { note = "Canceled by Transaction Coordinator" } = {}) {
+  const deal = await loadDeal(dealId);
+  if (deal.open_house_canceled_at && !deal.open_house_calendar_event_id) {
+    return {
+      alreadyCanceled: true,
+      message: "Already canceled",
+      view: publicOpenHouseCancelView(deal),
+      deal: await acqView(dealId),
+    };
+  }
+  if (!deal.open_house_calendar_event_id) {
+    throw httpError(409, "No Open House is scheduled on Kane's calendar.");
+  }
+  const eventId = String(deal.open_house_calendar_event_id);
+  const slot = deal.open_house_slot_start_iso || "";
+  const canceled = await cancelOpenHouseSlot(eventId);
+  if (openHouseCalendarConfigured() && !canceled.ok) {
+    throw httpError(503, "Could not cancel the Open House on Kane's calendar. Please try again.");
+  }
+  const at = nowIso();
+  const cancelNote = String(note || "Canceled by Transaction Coordinator").trim() || "Canceled by Transaction Coordinator";
+  await run(
+    `UPDATE deals SET
+      open_house_calendar_event_id = NULL,
+      open_house_slot_start_iso = NULL,
+      open_house_canceled_at = ?,
+      open_house_canceled_note = ?,
+      open_house_canceled_slot_start_iso = ?,
+      updated_at = ?
+    WHERE id = ?`,
+    [at, cancelNote, slot, at, dealId],
+  );
+  const task = await one(
+    "SELECT id, gate_json FROM tasks WHERE deal_id = ? AND template_key = 'acq.openhouse'",
+    [dealId],
+  );
+  if (task) {
+    const gate = parseJson(task.gate_json, {});
+    gate.datetime = "";
+    gate.openHouseSlotStartIso = "";
+    gate.answer = "";
+    gate.canceled = "yes";
+    gate.canceledAt = at;
+    gate.canceledNote = cancelNote;
+    await run(
+      "UPDATE tasks SET gate_json = ? WHERE id = ?",
+      [JSON.stringify(gate), task.id],
+    );
+  }
+  await ensureOpenHouseCancelToken(dealId);
+  const fresh = await loadDeal(dealId);
+  return {
+    alreadyCanceled: false,
+    message: "Open House canceled and removed from Kane's calendar",
+    view: publicOpenHouseCancelView(fresh),
+    deal: await acqView(dealId),
+  };
+}
+
 export async function markSentToTc(dealId) {
   const current = await acqView(dealId);
   if (current.complete < 3) throw httpError(409, "Finish all 3 acquisitions items first.");
@@ -1827,6 +1929,7 @@ export async function markSentToTc(dealId) {
   extras.sentAt = nowIso();
   await run("UPDATE deals SET extras = ?, section = 'sent_to_tc', section_mode = 'manual', updated_at = ? WHERE id = ?", [JSON.stringify(extras), extras.sentAt, dealId]);
   const view = await acqView(dealId);
+  if (view.openHouseCalendarEventId) await ensureOpenHouseCancelToken(dealId);
   const { sendHandoffEmail } = await import("./handoff-email.js");
   view.emailStatus = await sendHandoffEmail(dealId);
   return view;
