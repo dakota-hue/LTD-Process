@@ -94,8 +94,32 @@ function mockPublicLink(url) {
     return new Response("<html><body>You need access. Request access to this file.</body></html>", { status: 200, headers: { "content-type": "text/html" } });
   }
   if (target.includes("nathan-calendar-bridge.test")) return null;
+  if (target.includes("match-title-arv")) {
+    return new Response("<html><head><title>ARV 419 W Pontiac St</title></head><body>Public sheet</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+  }
+  if (target.includes("match-csv-arv") && (target.includes("export?format=csv") || target.includes("gviz/tq"))) {
+    return new Response("Address,Notes\n419 West Pontiac Street,comps\n", { status: 200, headers: { "content-type": "text/csv" } });
+  }
+  if (target.includes("match-csv-arv")) {
+    return new Response("<html><head><title>Untitled spreadsheet</title></head><body>Public sheet</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+  }
+  if (target.includes("mismatch-arv") && (target.includes("export?format=csv") || target.includes("gviz/tq"))) {
+    return new Response("Address,Notes\n12 Other Rd,none\n", { status: 200, headers: { "content-type": "text/csv" } });
+  }
+  if (target.includes("mismatch-arv")) {
+    return new Response("<html><head><title>Wrong Property ARV</title></head><body>Comps for another house</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+  }
+  if (target.includes("unreadable-arv") && (target.includes("/export") || target.includes("gviz/tq"))) {
+    return new Response("", { status: 500, headers: { "content-type": "text/plain" } });
+  }
+  if (target.includes("unreadable-arv")) {
+    return new Response("<html><head></head><body></body></html>", { status: 200, headers: { "content-type": "text/html" } });
+  }
+  if (target.includes("numbered-arv")) {
+    return new Response("<html><head><title>ARV for 88 Fourth Street</title></head><body>88 4th</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+  }
   if (/^https?:\/\//i.test(target) && !target.startsWith(base) && !target.startsWith("https://api.resend.com")) {
-    return new Response("<html><body>Public ARV spreadsheet content</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+    return new Response("<html><head></head><body></body></html>", { status: 200, headers: { "content-type": "text/html" } });
   }
   return null;
 }
@@ -392,6 +416,59 @@ const publicAgain = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/pontiac-arv" }),
 });
 assert(publicAgain.ok && (await publicAgain.json()).arvSheetUrl === "https://docs.google.com/spreadsheets/d/pontiac-arv", "a public ARV link still saves");
+
+const matchTitle = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/match-title-arv" }),
+});
+const matchTitleBody = await matchTitle.json();
+assert(matchTitle.ok && matchTitleBody.arvSheetUrl === "https://docs.google.com/spreadsheets/d/match-title-arv" && !matchTitleBody.arvAddressWarning, "an ARV sheet whose title matches the deal address saves");
+const matchCsv = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/match-csv-arv" }),
+});
+assert(matchCsv.ok && (await matchCsv.json()).arvSheetUrl === "https://docs.google.com/spreadsheets/d/match-csv-arv", "an ARV sheet whose CSV matches the deal address saves");
+const mismatch = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/mismatch-arv" }),
+});
+const mismatchBody = await mismatch.json();
+assert(mismatch.ok && mismatchBody.arvSheetUrl === "https://docs.google.com/spreadsheets/d/mismatch-arv", "a mismatched public ARV link still saves");
+assert(/Possible error: this might be the wrong property or wrong address/.test(mismatchBody.arvAddressWarning || "") && /Wrong Property ARV/.test(mismatchBody.arvAddressWarning || ""), "a mismatched public ARV link returns the address warning");
+const matchAgain = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/match-title-arv" }),
+});
+const matchAgainBody = await matchAgain.json();
+assert(matchAgain.ok && matchAgainBody.arvSheetUrl === "https://docs.google.com/spreadsheets/d/match-title-arv" && !matchAgainBody.arvAddressWarning, "a matching ARV link clears the address warning");
+const unreadable = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/unreadable-arv" }),
+});
+const unreadableBody = await unreadable.json();
+assert(unreadable.ok && unreadableBody.arvSheetUrl === "https://docs.google.com/spreadsheets/d/unreadable-arv" && !unreadableBody.arvAddressWarning, "an unreadable public ARV link still saves without a mismatch warning");
+const numberedDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "88 4th St", hbsName: "Andrew", purchasePrice: "42000", dateUc: "2026-12-17" }),
+});
+const numberedBody = await numberedDeal.json();
+const numberedSave = await fetch(`${base}/api/deals/${numberedBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/numbered-arv" }),
+});
+assert(numberedSave.ok && (await numberedSave.json()).arvSheetUrl === "https://docs.google.com/spreadsheets/d/numbered-arv", "numbered street variants like 4th and Fourth match");
+await fetch(`${base}/api/deals/${createdBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/pontiac-arv" }),
+});
 
 const intakeClosed = await nativeFetch(`${base}/api/intake/signed-contract`, {
   method: "POST",
@@ -898,7 +975,10 @@ assert(appSource.includes("Asked seller, not scheduled yet") && appSource.includ
 assert(appSource.includes("Holiday:") && appSource.includes("legend-holiday") && appSource.includes("house-cal-day"), "the open house calendar highlights holidays");
 assert(appSource.includes("Pick scheduled date") && appSource.includes("photo-calendar"), "photos still uses the scheduled-date calendar");
 assert(appSource.includes("Checking link...") && appSource.includes("ARV_AUTOSAVE_MS") && appSource.includes('input.addEventListener("paste"'), "ARV links autosave on paste with a checking status");
-assert(appSource.includes('selected ? " selected"') && appSource.includes('disabled aria-pressed="true"') && appSource.includes("function photoActions") && appSource.includes("function houseActions"), "seller-unavailable buttons lock in place after they are selected");
+assert(appSource.includes("arv-address-warn") && appSource.includes("arvAddressWarning") && !appSource.includes("Save anyway"), "a mismatched ARV sheet shows an address warning and still saves");
+assert(appSource.includes('selected ? " selected"') && appSource.includes('aria-pressed="true"') && !appSource.includes('disabled aria-pressed="true"') && appSource.includes("function photoActions") && appSource.includes("function houseActions"), "seller-unavailable buttons stay in place and remain clickable after they are selected");
+assert(/function photoActions[\s\S]*Pick scheduled date[\s\S]*photoUnavailableButton/.test(appSource) && /function houseActions[\s\S]*Schedule open house[\s\S]*houseUnavailableButton/.test(appSource), "unavailable buttons stay beside Pick scheduled date and Schedule open house in the same order");
+assert(appSource.includes('sellerUnavailable: selected ? "" : "yes"') && appSource.includes("function sellerUnavailableSelected"), "clicking a selected seller-unavailable button unselects it");
 assert(appSource.includes("data-photo-close") && appSource.includes("× Close") && appSource.includes("function closePhotoCalendar"), "the photos calendar has an obvious Close control");
 assert(appSource.includes('event.key !== "Escape"') && appSource.includes("closePhotoCalendar()") && appSource.includes("closeOpenHouseModal()"), "Escape closes the photos calendar and open house modal");
 assert(appSource.includes('event.target.classList.contains("photo-modal")') && appSource.includes('event.target.classList.contains("house-modal")'), "clicking outside closes the photos calendar and open house modal");
@@ -1297,6 +1377,94 @@ await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailableHouseSte
 });
 const unavailableReady = await fetch(`${base}/api/deals/${unavailableBody.id}`).then((res) => res.json());
 assert(unavailableReady.ready, "seller-unavailable photos and open house satisfy Push to TC");
+
+const toggleDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "23 Toggle Ave", hbsName: "Andrew", purchasePrice: "41000", dateUc: "2026-12-17" }),
+});
+const toggleBody = await toggleDeal.json();
+const togglePhotoStep = toggleBody.steps.find((step) => step.key === "acq.photos");
+const toggleHouseStep = toggleBody.steps.find((step) => step.key === "acq.openhouse");
+await fetch(`${base}/api/deals/${toggleBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/toggle-arv" }),
+});
+nextBook = { ok: true, eventId: "evt-photo-toggle", invited: ["nathan@example.com"] };
+await fetch(`${base}/api/deals/${toggleBody.id}/tasks/${togglePhotoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ photoSlotStartIso: firstSlot.startIso, datetime: firstSlot.startIso }),
+});
+await fetch(`${base}/api/deals/${toggleBody.id}/tasks/${togglePhotoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "yes" }),
+});
+const booksBeforePhotoUnselect = bookCalls.length;
+const photosUnselect = await fetch(`${base}/api/deals/${toggleBody.id}/tasks/${togglePhotoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "" }),
+});
+const photosUnselectBody = await photosUnselect.json();
+const photosUnselectStep = photosUnselectBody.deal.steps.find((step) => step.key === "acq.photos");
+assert(photosUnselect.status === 422 && !photosUnselectStep.done && !photosUnselectStep.values.sellerUnavailable, "unselecting seller not available for photos returns Photos to incomplete");
+assert(!photosUnselectBody.deal.photoCalendarEventId && !photosUnselectBody.deal.photoSlotStartIso, "unselecting seller not available for photos leaves the photo slot unscheduled");
+assert(bookCalls.length === booksBeforePhotoUnselect, "unselecting seller not available for photos does not recreate a Nathan invite");
+
+nextHouseBook = { ok: true, eventId: "evt-house-toggle", invited: ["kane@selltoltd.com"] };
+await fetch(`${base}/api/deals/${toggleBody.id}/tasks/${toggleHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: houseSlot.startIso, datetime: houseSlot.startIso }),
+});
+const houseCancelBeforeToggle = houseCancelCalls.length;
+await fetch(`${base}/api/deals/${toggleBody.id}/tasks/${toggleHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "yes" }),
+});
+assert(houseCancelCalls.length === houseCancelBeforeToggle + 1 && houseCancelCalls.at(-1).eventId === "evt-house-toggle", "selecting seller not available for open house still cancels an existing Kane invite");
+const houseBooksBeforeUnselect = houseBookCalls.length;
+const houseUnselect = await fetch(`${base}/api/deals/${toggleBody.id}/tasks/${toggleHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "" }),
+});
+const houseUnselectBody = await houseUnselect.json();
+const houseUnselectStep = houseUnselectBody.deal.steps.find((step) => step.key === "acq.openhouse");
+assert(houseUnselect.status === 422 && !houseUnselectStep.done && !houseUnselectStep.values.sellerUnavailable, "unselecting seller not available for open house returns Open House to incomplete");
+assert(!houseUnselectBody.deal.openHouseCalendarEventId && !houseUnselectBody.deal.openHouseSlotStartIso, "unselecting seller not available for open house leaves the open house unscheduled");
+assert(houseBookCalls.length === houseBooksBeforeUnselect, "unselecting seller not available for open house does not recreate a Kane invite");
+
+await fetch(`${base}/api/deals/${toggleBody.id}/tasks/${togglePhotoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "yes" }),
+});
+await fetch(`${base}/api/deals/${toggleBody.id}/tasks/${toggleHouseStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "yes" }),
+});
+const toggleReady = await fetch(`${base}/api/deals/${toggleBody.id}`).then((res) => res.json());
+assert(toggleReady.ready, "both seller-unavailable steps still satisfy Push to TC");
+await fetch(`${base}/api/deals/${toggleBody.id}/tasks/${togglePhotoStep.id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ sellerUnavailable: "" }),
+});
+const toggleUnready = await fetch(`${base}/api/deals/${toggleBody.id}`).then((res) => res.json());
+assert(!toggleUnready.ready && toggleUnready.complete === 2, "Push to TC ready state drops when a seller-unavailable step is uncompleted");
+await fetch(`${base}/api/deals/${toggleBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ photosUrl: "https://photos.example.com/toggle" }),
+});
+const togglePhotosLinkReady = await fetch(`${base}/api/deals/${toggleBody.id}`).then((res) => res.json());
+assert(togglePhotosLinkReady.ready, "Push to TC stays ready when another Photos completion rule still applies");
 
 const legacyDeal = await fetch(`${base}/api/deals`, {
   method: "POST",
