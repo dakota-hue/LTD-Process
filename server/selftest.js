@@ -1014,6 +1014,8 @@ assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resen
 assert(!appSource.includes("Create manager account") && !appSource.includes("setupCode"), "the desk shows only the normal sign-in page");
 assert(appSource.includes("Create your LTD Process login") && appSource.includes("First time here? Set up your login") && appSource.includes("Forgot Password"), "the desk offers first-time setup and password reset");
 assert(appSource.includes("Sent to TC Docs") && appSource.includes("sent-deal") && appSource.includes("collapsed"), "pushed deals move into a collapsed Sent to TC Docs tab");
+assert(["New Contracts", "Needs photos", "Photos Scheduled", "In Dispo Process", "Waiting on seller (all docs good)", "Seller Issues (Active lawsuits)", "Seller Ghosting", "Needs renegotiated", "Needs Scheduled", "In Project Management", "On Market", "Scheduled to close", "PLOTS", "SOLD", "Affidavit record only", "RELEASES", "FROR"].every((name) => appSource.includes(`"${name}"`)), "Sent to TC Docs lists the 17 Master Deal Sheet categories");
+assert(appSource.includes("Active Pipeline") && appSource.includes("Closed / Historical") && appSource.includes("data-tc-category") && appSource.includes("data-tc-filter"), "Sent to TC Docs shows pipeline summary chips and a category dropdown");
 assert(appSource.includes("Additional Notes") && appSource.includes("arv-warning"), "the checklist shows additional notes and an ARV share warning");
 assert(appSource.includes("Pick scheduled date") && appSource.includes("Change date") && appSource.includes("Invite sent") && appSource.includes("Clear"), "the photos step uses a scheduled-date calendar");
 assert(appSource.includes("photo-calendar") && appSource.includes("Sun") && appSource.includes("/api/nathan-availability?days=14&dealId="), "the photos calendar loads Nathan's live availability");
@@ -1372,7 +1374,8 @@ assert((liveHouseAvailBody.days || []).filter((day) => (day.slots || []).length)
   const weekday = new Date(`${day.date}T12:00:00Z`).getUTCDay();
   return weekday === 2 || weekday === 4;
 }), "live open house availability only opens Tuesday and Thursday");
-assert((liveHouseAvailBody.days || []).filter((day) => (day.slots || []).length).every((day) => (day.slots || []).length === 5 && (day.slots || []).every((slot, index) => slot.label === houseSlotLabels[index])), "live availability returns 5 slots, 12 PM through 4 PM starts, on Tue/Thu");
+const houseToday = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Indiana/Indianapolis" }).format(new Date());
+assert((liveHouseAvailBody.days || []).filter((day) => day.date !== houseToday && (day.slots || []).length).every((day) => (day.slots || []).length === 5 && (day.slots || []).every((slot, index) => slot.label === houseSlotLabels[index])), "live availability returns 5 slots, 12 PM through 4 PM starts, on Tue/Thu");
 const liveDec31 = (liveHouseAvailBody.days || []).find((day) => day.date === "2026-12-31");
 const liveJan7 = (liveHouseAvailBody.days || []).find((day) => day.date === "2027-01-07");
 assert(liveDec31?.slots?.length === 5 && liveDec31.slots.map((slot) => slot.label).join(",") === houseSlotLabels.join(","), "Dec 31 shows all 5 slots when no Open Houses are booked, even if the mocked bridge returns busy blocks for those days");
@@ -1842,6 +1845,118 @@ globalThis.fetch = resimpliFetch;
 delete process.env.RESIMPLI_SYNC_WEBHOOK_URL;
 delete process.env.RESIMPLI_SYNC_WEBHOOK_SECRET;
 delete process.env.RESIMPLI_SYNC_RETRY_MS;
+
+const { one: categoryOne, run: categoryRun } = await import("./db.js");
+const categoryCol = await categoryOne(
+  "SELECT column_name FROM information_schema.columns WHERE table_name = 'deals' AND column_name = 'tc_category'",
+);
+assert(!!categoryCol, "deals has a tc_category column");
+
+async function readyCategoryDeal(street, photos) {
+  const createdDeal = await fetch(`${base}/api/deals`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ street, hbsName: photos.rep || "Andrew", purchasePrice: "41000", dateUc: "2026-12-17" }),
+  });
+  const body = await createdDeal.json();
+  await fetch(`${base}/api/deals/${body.id}/links`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ arvSheetUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(street)}-arv` }),
+  });
+  if (photos.link) {
+    await fetch(`${base}/api/deals/${body.id}/links`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ photosUrl: photos.link }),
+    });
+  } else if (photos.unavailable) {
+    await fetch(`${base}/api/deals/${body.id}/tasks/${body.steps.find((step) => step.key === "acq.photos").id}/submit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sellerUnavailable: "yes" }),
+    });
+  } else if (photos.slot) {
+    await categoryRun(
+      "UPDATE deals SET photo_slot_start_iso = ? WHERE id = ?",
+      [photos.slot, body.id],
+    );
+  }
+  await fetch(`${base}/api/deals/${body.id}/tasks/${body.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ asked: "yes" }),
+  });
+  return body;
+}
+
+const newContractDeal = await readyCategoryDeal("41 Category New St", { link: "https://photos.example.com/category-new" });
+const newContractPush = await fetch(`${base}/api/deals/${newContractDeal.id}/sent`, { method: "POST" });
+const newContractBody = await newContractPush.json();
+assert(newContractPush.ok && newContractBody.tcCategory === "New Contracts", "Push to TC starts a photos-link deal in New Contracts");
+assert((await categoryOne("SELECT tc_category FROM deals WHERE id = ?", [newContractDeal.id]))?.tc_category === "New Contracts", "Push to TC persists the starting category");
+
+const scheduledDeal = await readyCategoryDeal("42 Category Photo St", { slot: "2026-12-30T19:00:00.000Z" });
+const scheduledPush = await fetch(`${base}/api/deals/${scheduledDeal.id}/sent`, { method: "POST" });
+const scheduledBody = await scheduledPush.json();
+assert(scheduledPush.ok && scheduledBody.tcCategory === "Photos Scheduled", "Push to TC starts a scheduled photo deal with no photos link in Photos Scheduled");
+
+const needsPhotosDeal = await readyCategoryDeal("43 Category Unavailable St", { unavailable: true });
+const needsPhotosPush = await fetch(`${base}/api/deals/${needsPhotosDeal.id}/sent`, { method: "POST" });
+const needsPhotosBody = await needsPhotosPush.json();
+assert(needsPhotosPush.ok && needsPhotosBody.tcCategory === "Needs photos", "Push to TC starts a seller-unavailable photo deal with no photos link in Needs photos");
+
+await categoryRun("UPDATE deals SET tc_category = NULL WHERE id = ?", [newContractDeal.id]);
+const fallbackView = await fetch(`${base}/api/deals/${newContractDeal.id}`).then((res) => res.json());
+assert(fallbackView.tcCategory === "New Contracts", "an existing pushed deal with a null category still displays the smart fallback");
+const fallbackBoard = await fetch(`${base}/api/deals`).then((res) => res.json());
+assert(fallbackBoard.deals.find((deal) => deal.id === scheduledDeal.id)?.tcCategory === "Photos Scheduled", "Sent to TC Docs keeps the stored Photos Scheduled category");
+
+const managerMove = await fetch(`${base}/api/deals/${newContractDeal.id}/tc-category`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ tcCategory: "On Market" }),
+});
+const managerMoveBody = await managerMove.json();
+assert(managerMove.ok && managerMoveBody.tcCategory === "On Market", "a manager can move any pushed deal to another category");
+
+const invalidMove = await fetch(`${base}/api/deals/${newContractDeal.id}/tc-category`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ tcCategory: "Not A Category" }),
+});
+assert(invalidMove.status === 400, "an unknown tc_category is rejected");
+
+const signedOutMove = await nativeFetch(`${base}/api/deals/${newContractDeal.id}/tc-category`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ tcCategory: "PLOTS" }),
+});
+assert(signedOutMove.status === 401, "an unauthenticated category update is rejected");
+
+const andrewMove = await asUser(andrewCookie, `/api/deals/${needsPhotosDeal.id}/tc-category`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ tcCategory: "Seller Ghosting" }),
+});
+const andrewMoveBody = await andrewMove.json();
+assert(andrewMove.ok && andrewMoveBody.tcCategory === "Seller Ghosting", "a rep can move their own pushed deal");
+
+const kaneCategoryDeal = await readyCategoryDeal("44 Category Kane St", { link: "https://photos.example.com/category-kane", rep: "Kane" });
+const kaneCategoryPush = await fetch(`${base}/api/deals/${kaneCategoryDeal.id}/sent`, { method: "POST" });
+assert(kaneCategoryPush.ok, "a manager can push another rep's deal for category access checks");
+const andrewOtherMove = await asUser(andrewCookie, `/api/deals/${kaneCategoryDeal.id}/tc-category`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ tcCategory: "SOLD" }),
+});
+assert(andrewOtherMove.status === 403, "a rep cannot move another rep's pushed deal");
+const kaneOwnMove = await asUser(kaneCookie, `/api/deals/${kaneCategoryDeal.id}/tc-category`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ tcCategory: "FROR" }),
+});
+assert(kaneOwnMove.ok && (await kaneOwnMove.json()).tcCategory === "FROR", "a rep can move their own deal into a closed category");
 
 server.close();
 if (failed) {

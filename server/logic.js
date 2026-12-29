@@ -12,6 +12,7 @@ import {
   PURCHASE_EXITS,
   SALE_EXITS,
   TC_EMAIL,
+  isTcCategory,
   sectionLabel,
 } from "./fields.js";
 import { decorateFields, evaluateForm } from "./gates.js";
@@ -1625,6 +1626,7 @@ export async function acqView(dealId, scopeToken = "") {
     ready: complete === 3 && !sent,
     sent,
     sentAt,
+    tcCategory: sent ? resolveTcCategory(deal, steps) : "",
     resimpliLeadId: deal.resimpli_lead_id || "",
     resimpliUrl: readHttpUrl(deal.resimpli_url),
     resimpliSyncStatus: deal.resimpli_sync_status || "",
@@ -1929,6 +1931,36 @@ export async function cancelDealOpenHouse(dealId, { note = "Canceled by Transact
   };
 }
 
+export function startingTcCategory(deal, steps = []) {
+  const photos = steps.find((step) => step.key === "acq.photos");
+  const photosLink = readHttpUrl(deal?.photos_url || deal?.photosUrl);
+  const scheduled = !!(
+    deal?.photo_slot_start_iso
+    || deal?.photoSlotStartIso
+    || photos?.values?.photoSlotStartIso
+    || String(photos?.values?.datetime || "").trim()
+  );
+  const unavailable = photos?.values?.sellerUnavailable === "yes" || photos?.values?.sellerUnavailable === true;
+  if (scheduled && !photosLink) return "Photos Scheduled";
+  if (unavailable && !photosLink) return "Needs photos";
+  return "New Contracts";
+}
+
+export function resolveTcCategory(deal, steps = []) {
+  const stored = String(deal?.tc_category || deal?.tcCategory || "").trim();
+  if (isTcCategory(stored)) return stored;
+  return startingTcCategory(deal, steps);
+}
+
+export async function setTcCategory(dealId, category) {
+  const current = await acqView(dealId);
+  if (!current.sent) throw httpError(409, "Move a deal between categories after it is pushed to TC.");
+  const name = String(category ?? "").trim();
+  if (!isTcCategory(name)) throw httpError(400, "Choose a Sent to TC Docs category.");
+  await run("UPDATE deals SET tc_category = ?, updated_at = ? WHERE id = ?", [name, nowIso(), dealId]);
+  return acqView(dealId);
+}
+
 export async function markSentToTc(dealId) {
   const current = await acqView(dealId);
   if (current.complete < 3) throw httpError(409, "Finish all 3 acquisitions items first.");
@@ -1936,7 +1968,11 @@ export async function markSentToTc(dealId) {
   const extras = parseJson(deal.extras, {});
   extras.sentToTc = true;
   extras.sentAt = nowIso();
-  await run("UPDATE deals SET extras = ?, section = 'sent_to_tc', section_mode = 'manual', updated_at = ? WHERE id = ?", [JSON.stringify(extras), extras.sentAt, dealId]);
+  const tcCategory = startingTcCategory(deal, current.steps);
+  await run(
+    "UPDATE deals SET extras = ?, section = 'sent_to_tc', section_mode = 'manual', tc_category = ?, updated_at = ? WHERE id = ?",
+    [JSON.stringify(extras), tcCategory, extras.sentAt, dealId],
+  );
   const view = await acqView(dealId);
   if (view.openHouseCalendarEventId) await ensureOpenHouseCancelToken(dealId);
   const { sendHandoffEmail } = await import("./handoff-email.js");
