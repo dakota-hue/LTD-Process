@@ -1,5 +1,5 @@
 import { many, one, run } from "./db.js";
-import { ensureTemplate, retireRemovedReps, upgradeRepTokens } from "./logic.js";
+import { ensureListedReps, ensureTemplate, retireRemovedReps, upgradeRepTokens } from "./logic.js";
 import { isDeskManagerEmail } from "./fields.js";
 import { calendarConfigured, cancelNathanSlot } from "./nathan-calendar.js";
 import { cancelOpenHouseSlot } from "./kane-calendar.js";
@@ -15,6 +15,7 @@ export async function seed() {
   await upgradeRepTokens();
   await assignFileIds();
   await ensureDeskManagers();
+  await ensureListedReps();
   return false;
 }
 

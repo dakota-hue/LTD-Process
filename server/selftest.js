@@ -158,6 +158,21 @@ const empty = await fetch(`${base}/api/deals`).then((res) => res.json());
 assert(Array.isArray(empty.deals) && empty.deals.length === 0, "startup does not seed a real contract");
 assert(["Andrew", "LTD", "Kane", "Jonny", "Mike", "Dominick", "Dakota", "Rocelie", "Daphne"].every((name) => empty.reps.includes(name)), "rep list includes the AutoDoc team");
 assert(!["Devin", "Nadine", "Ryan", "AE", "DA", "AE & DA"].some((name) => empty.reps.includes(name)), "retired reps are not listed");
+const { many: listedMany, one: listedOne, run: listedRun } = await import("./db.js");
+const savedReps = await listedMany("SELECT name, email FROM reps");
+assert(savedReps.some((row) => row.name === "Dakota" && row.email === "dakota@selltoltd.com"), "startup persists Dakota on the rep list");
+assert(savedReps.some((row) => row.name === "Kane" && row.email === "kane@selltoltd.com"), "startup persists Kane on the rep list");
+await listedMany(
+  "INSERT INTO reps (name, email) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET email = excluded.email RETURNING name",
+  ["Ryan", "ryan@selltoltd.com"],
+);
+await listedMany(
+  "INSERT INTO reps (name, email) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET email = excluded.email RETURNING name",
+  ["AE", ""],
+);
+const afterRetiredInsert = await fetch(`${base}/api/deals`).then((res) => res.json());
+assert(!["Devin", "Nadine", "Ryan", "AE", "DA", "AE & DA"].some((name) => afterRetiredInsert.reps.includes(name)), "retired reps stay off the list even if a leftover row exists");
+assert(["Dakota", "Kane"].every((name) => afterRetiredInsert.reps.includes(name)), "Dakota and Kane stay listed when no deal is assigned to them");
 
 const added = await fetch(`${base}/api/accounts`, {
   method: "POST",
@@ -838,6 +853,39 @@ const kaneAccount = await fetch(`${base}/api/accounts`, {
   body: JSON.stringify({ name: "Kane", email: "kane@selltoltd.com", password: "kane-password-1", role: "team" }),
 });
 assert(andrewAccount.status === 201 && kaneAccount.status === 201, "a manager can add rep accounts");
+const dakotaAccount = await fetch(`${base}/api/accounts`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name: "Dakota", email: "dakota@selltoltd.com", password: "dakota-password", role: "manager" }),
+});
+assert(dakotaAccount.status === 201, "a manager can add Dakota as a manager account");
+const dakotaCookie = await loginCookie("dakota@selltoltd.com", "dakota-password");
+const dakotaMe = await asUser(dakotaCookie, "/api/me").then((res) => res.json());
+assert(dakotaMe.role === "manager" && dakotaMe.email === "dakota@selltoltd.com", "Dakota still has manager access");
+const dakotaBoard = await asUser(dakotaCookie, "/api/deals").then((res) => res.json());
+assert(["Dakota", "Kane"].every((name) => dakotaBoard.reps.includes(name)), "Dakota and Kane are listed for a manager");
+assert(!["Devin", "Nadine", "Ryan", "AE", "DA", "AE & DA"].some((name) => dakotaBoard.reps.includes(name)), "retired reps stay excluded for a manager");
+assert(dakotaBoard.deals.some((deal) => deal.id === createdBody.id), "Dakota can see every deal as a manager");
+const assignDakota = await asUser(dakotaCookie, `/api/deals/${createdBody.id}/rep`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ hbsName: "Dakota" }),
+});
+const assignDakotaBody = await assignDakota.json();
+assert(assignDakota.ok && assignDakotaBody.rep === "Dakota", "a manager can assign a deal to Dakota");
+const assignKane = await asUser(dakotaCookie, `/api/deals/${createdBody.id}/rep`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ hbsName: "Kane" }),
+});
+const assignKaneBody = await assignKane.json();
+assert(assignKane.ok && assignKaneBody.rep === "Kane", "a manager can assign a deal to Kane");
+const restoreAndrew = await asUser(dakotaCookie, `/api/deals/${createdBody.id}/rep`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ hbsName: "Andrew" }),
+});
+assert(restoreAndrew.ok, "the assignment check restores the original Andrew deal");
 const kaneDeal = await fetch(`${base}/api/deals`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -1164,6 +1212,7 @@ assert(formatHandoffEmail(notesPushBody).text.includes("Additional Notes: Latest
 const page = await fetch(`${base}/task/${createdBody.repToken}`);
 assert(page.ok && (await page.text()).includes("LTD Process"), "rep link page is the app shell");
 const appSource = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+assert(appSource.includes("function listedReps()") && appSource.includes('const reps = ["all", ...listedReps()]'), "All reps uses the full roster instead of only reps who already have deals");
 assert(appSource.includes("function dealWriteUrl") && appSource.includes("function checklistToken"), "checklist writes resolve a real rep token instead of an empty route token");
 assert(appSource.includes("if (error.status === 401)") && appSource.includes("await renderLock()"), "a signed-out rep link shows the sign-in screen");
 assert(!appSource.includes('error.status === 401 && state.route?.name !== "share"'), "sign-in after a rep link returns to that deal page");
@@ -2226,6 +2275,10 @@ const { seed } = await import("./seed.js");
 await seed();
 const afterSeedBoard = await fetch(`${base}/api/deals`).then((res) => res.json());
 assert(survivingMain.ok && afterSeedBoard.deals.some((deal) => deal.id === survivingMainBody.id), "startup no longer deletes a newly imported 123 main deal");
+assert(["Dakota", "Kane"].every((name) => afterSeedBoard.reps.includes(name)), "startup keeps Dakota and Kane on the rep list");
+assert(!["Devin", "Nadine", "Ryan", "AE", "DA", "AE & DA"].some((name) => afterSeedBoard.reps.includes(name)), "startup keeps retired reps off the list");
+const dakotaAfterSeed = await listedOne("SELECT role, email FROM users WHERE lower(email) = ?", ["dakota@selltoltd.com"]);
+assert(dakotaAfterSeed?.role === "manager" && dakotaAfterSeed?.email === "dakota@selltoltd.com", "startup leaves Dakota as a manager");
 const survivingLogin = await nativeFetch(`${base}/api/checklist/${survivingMainBody.repToken}/login`);
 assert(survivingLogin.ok, "a newly imported 123 main checklist token still resolves after startup");
 

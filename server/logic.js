@@ -105,12 +105,19 @@ export async function rememberRep(name, email) {
   );
 }
 
+function hiddenRepName(name) {
+  const clean = String(name || "").trim().toLowerCase();
+  if (!clean) return true;
+  if (UNLISTED_REPS.some((rep) => rep.toLowerCase() === clean)) return true;
+  return RETIRED_REPS.some((rep) => rep.name.toLowerCase() === clean);
+}
+
 export async function listReps() {
   const names = [];
   const seen = new Set();
   const add = (name) => {
     const clean = String(name || "").trim();
-    if (!clean || seen.has(clean.toLowerCase())) return;
+    if (!clean || hiddenRepName(clean) || seen.has(clean.toLowerCase())) return;
     seen.add(clean.toLowerCase());
     names.push(clean);
   };
@@ -120,6 +127,12 @@ export async function listReps() {
   const dealReps = await many("SELECT DISTINCT hbs_name FROM deals WHERE hbs_name IS NOT NULL AND hbs_name <> ''");
   for (const row of dealReps) add(row.hbs_name);
   return names;
+}
+
+export async function ensureListedReps() {
+  for (const name of HBS) {
+    await rememberRep(name, HBS_EMAIL[name] || "");
+  }
 }
 
 export async function emailForRep(name, givenEmail) {
