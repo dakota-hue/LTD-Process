@@ -1112,18 +1112,22 @@ function openHouseConflictError(error, message) {
   });
 }
 
-export async function openHouseDbBookedPerDay(excludeDealId = 0) {
+export async function openHouseDbBookings(excludeDealId = 0) {
   const rows = await many(
-    "SELECT id, open_house_slot_start_iso FROM deals WHERE open_house_slot_start_iso IS NOT NULL AND open_house_slot_start_iso <> ''",
+    "SELECT id, open_house_slot_start_iso, open_house_canceled_at, open_house_calendar_event_id FROM deals WHERE open_house_slot_start_iso IS NOT NULL AND open_house_slot_start_iso <> ''",
   );
   const counts = {};
+  const slots = [];
   for (const row of rows) {
     if (excludeDealId && Number(row.id) === Number(excludeDealId)) continue;
-    const date = etDateFromIso(row.open_house_slot_start_iso);
-    if (!date) continue;
+    if (row.open_house_canceled_at && !row.open_house_calendar_event_id) continue;
+    const startIso = parseOpenHouseSlot(row.open_house_slot_start_iso) || String(row.open_house_slot_start_iso || "");
+    const date = etDateFromIso(startIso);
+    if (!date || !startIso) continue;
     counts[date] = (counts[date] || 0) + 1;
+    slots.push(startIso);
   }
-  return counts;
+  return { counts, slots };
 }
 
 async function clearOpenHouseSchedule(deal, gateState) {

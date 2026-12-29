@@ -46,7 +46,7 @@ import {
   setAcqRep,
   saveDealLinks,
   saveAdditionalNotes,
-  openHouseDbBookedPerDay,
+  openHouseDbBookings,
   ensureTemplate,
   externalWritesEnabled,
   httpError,
@@ -354,9 +354,11 @@ export async function buildApp() {
     const deal = await one("SELECT open_house_calendar_event_id FROM deals WHERE id = ?", [dealId]);
     const days = Math.min(30, Math.max(1, Number(req.query.days) || 30));
     try {
+      const dbBookings = await openHouseDbBookings(dealId);
       res.json(await openHouseAvailability({
         excludeEventId: deal?.open_house_calendar_event_id || "",
-        dbBookedPerDay: await openHouseDbBookedPerDay(dealId),
+        dbBookedPerDay: dbBookings.counts,
+        dbBookedSlots: dbBookings.slots,
         days,
       }));
     } catch {
