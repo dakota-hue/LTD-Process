@@ -14,7 +14,7 @@ const SLOT_MINUTES = 60;
 const LEAD_MINUTES = 30;
 const DAY_COUNT = 30;
 const MAX_PER_DAY = 3;
-const SLOT_HOURS = [12, 13, 14, 15];
+const SLOT_HOURS = [12, 13, 14, 15, 16];
 const OPEN_WEEKDAYS = new Set([2, 4]);
 const CALENDAR_UNAVAILABLE = "Could not load Kane's live schedule right now. Please try refreshing.";
 const SLOT_UNAVAILABLE = "That time is no longer open on Kane's schedule. Please pick another open time.";
@@ -153,10 +153,6 @@ export function formatOpenHouseBadge(iso) {
   return formatPhotoBadge(iso);
 }
 
-function overlaps(busyStart, busyEnd, slotStart, slotEnd) {
-  return busyStart < slotEnd && busyEnd > slotStart;
-}
-
 export function candidateOpenHouseSlots(now = new Date(), days = DAY_COUNT) {
   const today = etDateString(now);
   const earliest = now.getTime() + LEAD_MINUTES * 60 * 1000;
@@ -186,28 +182,24 @@ export function bookedCountForDay(date, bridgeBooked = {}, dbBooked = {}) {
   return Math.max(Number.isFinite(bridge) ? bridge : 0, Number.isFinite(local) ? local : 0);
 }
 
+function bookedSlotTaken(slotStartIso, dbBookedSlots = []) {
+  return (Array.isArray(dbBookedSlots) ? dbBookedSlots : []).some((iso) => sameSlot(iso, slotStartIso));
+}
+
 export function openHouseDaysFromBusy({
   busy = [],
   bookedPerDay = {},
   dbBookedPerDay = {},
+  dbBookedSlots = [],
   now = new Date(),
   days = DAY_COUNT,
 } = {}) {
-  const blocks = (Array.isArray(busy) ? busy : [])
-    .map((block) => ({
-      start: Date.parse(block?.start),
-      end: Date.parse(block?.end),
-    }))
-    .filter((block) => Number.isFinite(block.start) && Number.isFinite(block.end));
   const today = etDateString(now);
   const endDate = addEtDays(today, days - 1);
   const holidays = holidaysForRange(today, endDate);
   const slotsByDate = new Map();
   for (const slot of candidateOpenHouseSlots(now, days)) {
-    const slotStart = Date.parse(slot.startIso);
-    const slotEnd = Date.parse(slot.endIso);
-    const taken = blocks.some((block) => overlaps(block.start, block.end, slotStart, slotEnd));
-    if (taken) continue;
+    if (bookedSlotTaken(slot.startIso, dbBookedSlots)) continue;
     if (!slotsByDate.has(slot.date)) slotsByDate.set(slot.date, []);
     slotsByDate.get(slot.date).push({ startIso: slot.startIso, endIso: slot.endIso, label: slot.label });
   }
@@ -352,6 +344,7 @@ export async function cancelOpenHouseSlot(eventId) {
 export async function openHouseAvailability({
   excludeEventId,
   dbBookedPerDay = {},
+  dbBookedSlots = [],
   days = DAY_COUNT,
   now = new Date(),
 } = {}) {
@@ -365,6 +358,7 @@ export async function openHouseAvailability({
     busy: busy.busy,
     bookedPerDay: busy.bookedPerDay,
     dbBookedPerDay,
+    dbBookedSlots,
     now,
     days,
   });

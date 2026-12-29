@@ -1053,13 +1053,19 @@ const {
   holidaysForYear,
   openHouseDaysFromBusy,
   isOpenHouseWeekday,
+  etDateFromIso,
 } = await import("./kane-calendar.js");
 const houseNow = new Date("2026-12-28T15:00:00.000Z"); // 10:00 AM ET Monday
 const houseSlots = candidateOpenHouseSlots(houseNow, 30);
 assert(houseSlots.every((slot) => isOpenHouseWeekday(slot.date)), "open house slots are Tuesday and Thursday only");
-assert(houseSlots.every((slot) => ["12:00 PM", "1:00 PM", "2:00 PM", "3:00 PM"].includes(slot.label)), "open house slots stay inside 12:00 PM–4:00 PM ET");
+assert(houseSlots.every((slot) => ["12:00 PM", "1:00 PM", "2:00 PM", "3:00 PM", "4:00 PM"].includes(slot.label)), "open house slots stay inside 12:00 PM–5:00 PM ET");
 assert(houseSlots.every((slot) => Date.parse(slot.endIso) - Date.parse(slot.startIso) === 60 * 60 * 1000), "each open house slot lasts 60 minutes");
 assert(houseSlots.every((slot) => slot.date >= "2026-12-28" && slot.date <= "2027-01-26"), "open house availability looks ahead 30 days");
+const houseSlotLabels = ["12:00 PM", "1:00 PM", "2:00 PM", "3:00 PM", "4:00 PM"];
+assert(["2026-12-29", "2026-12-31", "2027-01-07"].every((date) => {
+  const labels = houseSlots.filter((slot) => slot.date === date).map((slot) => slot.label);
+  return labels.length === 5 && houseSlotLabels.every((label, index) => labels[index] === label);
+}), "availability returns 5 slots, 12 PM through 4 PM starts, on Tue/Thu");
 const holidays2026 = holidaysForYear(2026);
 const holidays2027 = holidaysForYear(2027);
 assert(holidays2026["2026-01-01"] === "New Year's Day" && holidays2026["2026-11-26"] === "Thanksgiving" && holidays2026["2026-11-27"] === "Day After Thanksgiving", "US holidays are computed for 2026");
@@ -1070,25 +1076,52 @@ function holidays2021Observed() {
   const holidays = holidaysForYear(2021);
   return holidays["2021-06-18"] === "Juneteenth (observed)" && holidays["2021-07-05"] === "Independence Day (observed)" && holidaysForYear(2023)["2023-01-02"] === "New Year's Day (observed)";
 }
-const houseBusy = [{
-  start: houseSlots.find((slot) => slot.date === "2026-12-29")?.startIso,
-  end: houseSlots.find((slot) => slot.date === "2026-12-29")?.endIso,
-}].filter((block) => block.start);
+const houseBusy = [
+  {
+    start: houseSlots.find((slot) => slot.date === "2026-12-29")?.startIso,
+    end: houseSlots.find((slot) => slot.date === "2026-12-29")?.endIso,
+  },
+  {
+    start: houseSlots.find((slot) => slot.date === "2026-12-31" && slot.label === "12:00 PM")?.startIso,
+    end: houseSlots.find((slot) => slot.date === "2026-12-31" && slot.label === "4:00 PM")?.endIso,
+  },
+  {
+    start: houseSlots.find((slot) => slot.date === "2027-01-07" && slot.label === "12:00 PM")?.startIso,
+    end: houseSlots.find((slot) => slot.date === "2027-01-07" && slot.label === "4:00 PM")?.endIso,
+  },
+].filter((block) => block.start && block.end);
+const bookedTueSlot = houseSlots.find((slot) => slot.date === "2026-12-29" && slot.label === "1:00 PM");
 const houseDaysBuilt = openHouseDaysFromBusy({
   busy: houseBusy,
   bookedPerDay: { "2026-12-31": 1 },
-  dbBookedPerDay: { "2026-12-31": 3 },
+  dbBookedPerDay: { "2027-01-05": 3 },
+  dbBookedSlots: bookedTueSlot ? [bookedTueSlot.startIso] : [],
   now: houseNow,
   days: 30,
 });
 const tueHouse = houseDaysBuilt.days.find((day) => day.date === "2026-12-29");
 const thuHouse = houseDaysBuilt.days.find((day) => day.date === "2026-12-31");
+const janSevenHouse = houseDaysBuilt.days.find((day) => day.date === "2027-01-07");
+const fullHouse = houseDaysBuilt.days.find((day) => day.date === "2027-01-05");
 const wedHouse = houseDaysBuilt.days.find((day) => day.date === "2026-12-30");
 assert(wedHouse && wedHouse.slots.length === 0, "non Tuesday/Thursday days have no open house slots");
-assert(tueHouse && !tueHouse.slots.some((slot) => slot.startIso === houseBusy[0]?.start), "a Kane busy block removes the overlapping open house slot");
-assert(thuHouse?.isFull && thuHouse.bookedCount === 3 && thuHouse.slots.length === 0, "max 3 open houses per day uses the higher of bridge and database counts");
+assert(tueHouse && houseBusy[0]?.start && tueHouse.slots.some((slot) => slot.startIso === houseBusy[0].start), "Kane busy blocks do not remove Open House slots");
+assert(tueHouse && bookedTueSlot && !tueHouse.slots.some((slot) => slot.startIso === bookedTueSlot.startIso) && tueHouse.slots.length === 4, "an active LTD Process booking blocks that hour");
+assert(thuHouse?.slots.length === 5 && thuHouse.slots.map((slot) => slot.label).join(",") === houseSlotLabels.join(","), "Dec 31 shows all 5 slots when no Open Houses are booked, even if the mocked bridge returns busy blocks");
+assert(janSevenHouse?.slots.length === 5 && janSevenHouse.slots.map((slot) => slot.label).join(",") === houseSlotLabels.join(","), "Jan 7 shows all 5 slots when no Open Houses are booked, even if the mocked bridge returns busy blocks");
+assert(fullHouse?.isFull && fullHouse.bookedCount === 3 && fullHouse.slots.length === 0, "a day with 3 active open houses is full");
+assert(thuHouse && !thuHouse.isFull && thuHouse.bookedCount === 1, "max 3 open houses per day uses the higher of bridge and database counts");
 assert(thuHouse?.isHoliday && thuHouse.holidayName === "New Year's Eve", "holidays are flagged on open house days");
 assert(houseDaysBuilt.holidays["2026-12-31"] === "New Year's Eve" && houseDaysBuilt.holidays["2027-01-01"] === "New Year's Day", "the availability payload includes holiday names");
+const canceledHouseDays = openHouseDaysFromBusy({
+  busy: houseBusy,
+  bookedPerDay: {},
+  dbBookedPerDay: {},
+  dbBookedSlots: [],
+  now: houseNow,
+  days: 30,
+});
+assert((canceledHouseDays.days.find((day) => day.date === "2026-12-29")?.slots || []).length === 5, "canceled open houses do not count");
 const fixedNow = new Date("2026-12-28T15:00:00.000Z"); // 10:00 AM ET
 const busyMorning = [{
   start: zonedWallTimeToUtc(2026, 12, 28, 11, 0).toISOString(),
@@ -1102,6 +1135,7 @@ assert(!todayLabels.includes("8:00 AM") && !todayLabels.includes("10:00 AM"), "a
 assert(!todayLabels.includes("10:30 AM") && !todayLabels.includes("11:00 AM") && !todayLabels.includes("11:30 AM"), "a busy block removes every overlapping 60-minute start");
 assert(todayLabels.includes("12:00 PM") && todayLabels.includes("5:00 PM") && !todayLabels.includes("5:30 PM") && !todayLabels.includes("7:30 AM"), "open starts stay inside 8:00 AM–6:00 PM ET and finish by 6:00 PM");
 assert(candidateSlots(fixedNow, 14).every((slot) => Date.parse(slot.endIso) - Date.parse(slot.startIso) === 60 * 60 * 1000), "each candidate shoot lasts 60 minutes");
+assert(!todayLabels.includes("11:00 AM") && todayLabels.includes("12:00 PM"), "Nathan photo availability still respects busy blocks");
 
 const missingCalDeal = await fetch(`${base}/api/deals`, {
   method: "POST",
@@ -1318,6 +1352,16 @@ const houseUnavailableStep = houseUnavailableBody.deal.steps.find((step) => step
 assert(houseUnavailable.ok && houseUnavailableStep.done && houseUnavailableStep.values.sellerUnavailable === "yes", "seller not available for open house completes the Open House step");
 const houseUnavailableMail = formatHandoffEmail(houseUnavailableBody.deal);
 assert(houseUnavailableMail.text.includes("Open house: Seller not available for open house"), "the TC handoff email includes seller not available for open house");
+houseBusyRemote = [
+  {
+    start: "2026-12-31T17:00:00.000Z",
+    end: "2026-12-31T22:00:00.000Z",
+  },
+  {
+    start: "2027-01-07T17:00:00.000Z",
+    end: "2027-01-07T22:00:00.000Z",
+  },
+];
 const liveHouseAvail = await fetch(`${base}/api/open-house-availability?days=30&dealId=${unavailableBody.id}`);
 const liveHouseAvailBody = await liveHouseAvail.json();
 assert(liveHouseAvail.ok && liveHouseAvailBody.ok === true && liveHouseAvailBody.maxPerDay === 3, "open house availability loads Kane's live schedule");
@@ -1326,7 +1370,13 @@ assert((liveHouseAvailBody.days || []).filter((day) => (day.slots || []).length)
   const weekday = new Date(`${day.date}T12:00:00Z`).getUTCDay();
   return weekday === 2 || weekday === 4;
 }), "live open house availability only opens Tuesday and Thursday");
+assert((liveHouseAvailBody.days || []).filter((day) => (day.slots || []).length).every((day) => (day.slots || []).length === 5 && (day.slots || []).every((slot, index) => slot.label === houseSlotLabels[index])), "live availability returns 5 slots, 12 PM through 4 PM starts, on Tue/Thu");
+const liveDec31 = (liveHouseAvailBody.days || []).find((day) => day.date === "2026-12-31");
+const liveJan7 = (liveHouseAvailBody.days || []).find((day) => day.date === "2027-01-07");
+assert(liveDec31?.slots?.length === 5 && liveDec31.slots.map((slot) => slot.label).join(",") === houseSlotLabels.join(","), "Dec 31 shows all 5 slots when no Open Houses are booked, even if the mocked bridge returns busy blocks for those days");
+assert(liveJan7?.slots?.length === 5 && liveJan7.slots.map((slot) => slot.label).join(",") === houseSlotLabels.join(","), "Jan 7 shows all 5 slots when no Open Houses are booked, even if the mocked bridge returns busy blocks for those days");
 assert(lastHouseBusyUrl.includes("action=open_house_busy") && lastHouseBusyUrl.includes("secret="), "open house busy lookup calls the configured bridge URL");
+houseBusyRemote = [];
 const andrewHouseAvail = await asUser(andrewCookie, `/api/open-house-availability?days=30&dealId=${kaneDealBody.id}`);
 assert(andrewHouseAvail.status === 403, "a rep cannot load Kane's schedule for another rep's deal");
 const houseSlotsLive = (liveHouseAvailBody.days || []).flatMap((day) => day.slots || []);
@@ -1407,6 +1457,7 @@ houseBookedPerDay = { [houseSlot.startIso.slice(0, 10)]: 0 };
 const excludeHouseAvail = await fetch(`${base}/api/open-house-availability?days=30&dealId=${unavailableBody.id}`).then((res) => res.json());
 const excludeHouseDay = (excludeHouseAvail.days || []).find((day) => (day.slots || []).some((slot) => slot.startIso === houseSlot.startIso) || day.bookedCount > 0);
 assert((excludeHouseDay?.bookedCount || 0) >= 1, "database open house bookings count toward the daily max");
+assert(excludeHouseDay && !(excludeHouseDay.slots || []).some((slot) => slot.startIso === houseSlot.startIso), "an active LTD Process booking blocks that hour");
 const selfHouseAvail = await fetch(`${base}/api/open-house-availability?days=30&dealId=${otherHouseBody.id}`).then((res) => res.json());
 const selfHouseDay = (selfHouseAvail.days || []).find((day) => day.date === excludeHouseDay?.date);
 assert((selfHouseDay?.bookedCount || 0) < (excludeHouseDay?.bookedCount || 0) || (selfHouseDay?.bookedCount || 0) === 0, "rescheduling excludes the current deal from the daily open house count");
@@ -1585,6 +1636,9 @@ assert(invalidCancel.status === 404, "an invalid cancel token is rejected");
 const invalidCancelPost = await nativeFetch(`${base}/api/open-house/cancel/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, { method: "POST" });
 assert(invalidCancelPost.status === 404, "POST with an unknown cancel token is rejected");
 
+const beforeCancelAvail = await fetch(`${base}/api/open-house-availability?days=30&dealId=${missingCalBody.id}`).then((res) => res.json());
+const canceledHouseDate = etDateFromIso(houseSlot.startIso);
+const beforeCancelDay = (beforeCancelAvail.days || []).find((day) => day.date === canceledHouseDate);
 const cancelBeforePublic = houseCancelCalls.length;
 const publicCancelPost = await nativeFetch(`${base}/api/open-house/cancel/${publicCancelToken}`, { method: "POST" });
 const publicCancelPostBody = await publicCancelPost.json();
@@ -1592,6 +1646,9 @@ assert(publicCancelPost.ok && publicCancelPostBody.message === "Open House cance
 assert(houseCancelCalls.length === cancelBeforePublic + 1 && houseCancelCalls.at(-1).eventId === "evt-house-public-cancel" && houseCancelCalls.at(-1).action === "open_house_cancel", "public cancel calls the Kane open_house_cancel bridge with the event id");
 const afterPublicCancel = await fetch(`${base}/api/deals/${publicCancelDeal.id}`).then((res) => res.json());
 assert(!afterPublicCancel.openHouseCalendarEventId && !afterPublicCancel.openHouseSlotStartIso && afterPublicCancel.openHouseCanceledAt, "public cancel marks the deal open house as canceled and frees the slot");
+const afterCancelAvail = await fetch(`${base}/api/open-house-availability?days=30&dealId=${missingCalBody.id}`).then((res) => res.json());
+const afterCancelDay = (afterCancelAvail.days || []).find((day) => day.date === canceledHouseDate);
+assert((beforeCancelDay?.bookedCount || 0) >= 1 && (afterCancelDay?.bookedCount || 0) === (beforeCancelDay?.bookedCount || 0) - 1, "canceled open houses do not count");
 const secondPublicCancel = await nativeFetch(`${base}/api/open-house/cancel/${publicCancelToken}`, { method: "POST" });
 const secondPublicCancelBody = await secondPublicCancel.json();
 assert(secondPublicCancel.ok && secondPublicCancelBody.alreadyCanceled === true && /Already canceled/.test(secondPublicCancelBody.message || ""), "a second public cancel shows already canceled");
