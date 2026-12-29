@@ -56,6 +56,7 @@ import {
   cancelDealOpenHouse,
   markSentToTc,
   openHouseCancelByToken,
+  setTcCategory,
   undoSentToTc,
   myTasks,
   overrideTask,
@@ -453,6 +454,12 @@ export async function buildApp() {
     const deal = req.body?.undo
       ? await undoSentToTc(Number(req.params.id))
       : await markSentToTc(Number(req.params.id));
+    broadcast();
+    res.json(deal);
+  }));
+  app.post("/api/deals/:id/tc-category", asyncRoute(async (req, res) => {
+    await requireDealAccess(req.actor, Number(req.params.id));
+    const deal = await setTcCategory(Number(req.params.id), req.body?.tcCategory ?? req.body?.tc_category);
     broadcast();
     res.json(deal);
   }));

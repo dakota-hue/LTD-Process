@@ -17,6 +17,37 @@ export const SECTIONS = [
   ["fror", "FROR"],
 ];
 
+// Sent to TC Docs categories, in New LTD Master Deal Sheet order.
+export const TC_ACTIVE_CATEGORIES = [
+  { name: "New Contracts", accent: "#cfe2f3" },
+  { name: "Needs photos", accent: "#a4c2f4" },
+  { name: "Photos Scheduled", accent: "#22c55e" },
+  { name: "In Dispo Process", accent: "#6fa8dc" },
+  { name: "Waiting on seller (all docs good)", accent: "#ff9900" },
+  { name: "Seller Issues (Active lawsuits)", accent: "#e06666" },
+  { name: "Seller Ghosting", accent: "#ff9900" },
+  { name: "Needs renegotiated", accent: "#6fa8dc" },
+  { name: "Needs Scheduled", accent: "#006fcf" },
+  { name: "In Project Management", accent: "#06b6d4" },
+  { name: "On Market", accent: "#06b6d4" },
+  { name: "Scheduled to close", accent: "#19a86a" },
+  { name: "PLOTS", accent: "#3c78d8" },
+];
+
+export const TC_CLOSED_CATEGORIES = [
+  { name: "SOLD", accent: "#f5cba7" },
+  { name: "Affidavit record only", accent: "#ef4444" },
+  { name: "RELEASES", accent: "#ef4444" },
+  { name: "FROR", accent: "#eab308" },
+];
+
+export const TC_CATEGORIES = [...TC_ACTIVE_CATEGORIES, ...TC_CLOSED_CATEGORIES];
+export const TC_CATEGORY_NAMES = TC_CATEGORIES.map((item) => item.name);
+
+export function isTcCategory(value) {
+  return TC_CATEGORY_NAMES.includes(String(value || "").trim());
+}
+
 export const LEAD_SOURCES = [
   "AM", "BS", "CL", "DIS", "DM", "FB", "GV", "JV", "PL", "PPC", "RC", "RF", "RIR",
   "TV", "TX", "WI", "WS", "FSBO", "LTD", "CG", "BB", "RAD", "MISC", "CC",

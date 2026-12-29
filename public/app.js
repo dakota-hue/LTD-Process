@@ -1,5 +1,27 @@
 const app = document.querySelector("#app");
-const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, arvStatus: null, photoPick: {}, photoLoading: new Set(), housePick: {}, houseLoading: new Set(), openHouse: null, arvCheck: {}, photosCheck: {}, houseCancelConfirm: null };
+const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, arvStatus: null, photoPick: {}, photoLoading: new Set(), housePick: {}, houseLoading: new Set(), openHouse: null, arvCheck: {}, photosCheck: {}, houseCancelConfirm: null, tcFilter: "" };
+const TC_ACTIVE_CATEGORIES = [
+  { name: "New Contracts", accent: "#cfe2f3" },
+  { name: "Needs photos", accent: "#a4c2f4" },
+  { name: "Photos Scheduled", accent: "#22c55e" },
+  { name: "In Dispo Process", accent: "#6fa8dc" },
+  { name: "Waiting on seller (all docs good)", accent: "#ff9900" },
+  { name: "Seller Issues (Active lawsuits)", accent: "#e06666" },
+  { name: "Seller Ghosting", accent: "#ff9900" },
+  { name: "Needs renegotiated", accent: "#6fa8dc" },
+  { name: "Needs Scheduled", accent: "#006fcf" },
+  { name: "In Project Management", accent: "#06b6d4" },
+  { name: "On Market", accent: "#06b6d4" },
+  { name: "Scheduled to close", accent: "#19a86a" },
+  { name: "PLOTS", accent: "#3c78d8" },
+];
+const TC_CLOSED_CATEGORIES = [
+  { name: "SOLD", accent: "#f5cba7" },
+  { name: "Affidavit record only", accent: "#ef4444" },
+  { name: "RELEASES", accent: "#ef4444" },
+  { name: "FROR", accent: "#eab308" },
+];
+const TC_CATEGORIES = [...TC_ACTIVE_CATEGORIES, ...TC_CLOSED_CATEGORIES];
 const ARV_AUTOSAVE_MS = 400;
 const PHOTOS_AUTOSAVE_MS = 400;
 
@@ -127,6 +149,12 @@ function shell(body, share = false, signedIn = true) {
   document.querySelectorAll("[data-choice]").forEach((button) => button.addEventListener("click", onChoice));
   document.querySelectorAll("[data-send]").forEach((button) => button.addEventListener("click", markSent));
   document.querySelectorAll("[data-toggle-sent]").forEach((button) => button.addEventListener("click", () => toggleSentDeal(button.dataset.toggleSent)));
+  document.querySelectorAll("[data-tc-category]").forEach((select) => {
+    select.addEventListener("click", (event) => event.stopPropagation());
+    select.addEventListener("mousedown", (event) => event.stopPropagation());
+    select.addEventListener("change", () => saveTcCategory(select));
+  });
+  document.querySelectorAll("[data-tc-filter]").forEach((button) => button.addEventListener("click", () => toggleTcFilter(button.dataset.tcFilter)));
   document.querySelectorAll("[data-set-rep]").forEach((select) => select.addEventListener("change", () => changeRep(select)));
   document.querySelectorAll("[data-when]").forEach((input) => input.addEventListener("change", async () => {
     const values = stepValues(input.dataset.when);
@@ -308,6 +336,42 @@ function sentDeals() {
     .sort((left, right) => String(right.sentAt || right.date || "").localeCompare(String(left.sentAt || left.date || "")));
 }
 
+function tcCategoryOf(deal) {
+  const stored = String(deal?.tcCategory || "").trim();
+  if (TC_CATEGORIES.some((item) => item.name === stored)) return stored;
+  const photos = deal?.steps?.find((step) => step.key === "acq.photos");
+  const photosLink = String(deal?.photosUrl || "").trim();
+  const scheduled = !!(deal?.photoSlotStartIso || photos?.values?.photoSlotStartIso || String(photos?.values?.datetime || "").trim());
+  const unavailable = photos?.values?.sellerUnavailable === "yes";
+  if (scheduled && !photosLink) return "Photos Scheduled";
+  if (unavailable && !photosLink) return "Needs photos";
+  return "New Contracts";
+}
+
+function tcAccent(name) {
+  return TC_CATEGORIES.find((item) => item.name === name)?.accent || "#cfe2f3";
+}
+
+function tcSlug(name) {
+  return String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
+function dealsInTcCategory(deals, name) {
+  return deals.filter((deal) => tcCategoryOf(deal) === name);
+}
+
+function tcCategorySelect(deal) {
+  const current = tcCategoryOf(deal);
+  return `
+    <label class="tc-cat-pick">
+      <span class="sr-only">Category</span>
+      <select data-tc-category="${deal.id}" aria-label="Move ${esc(deal.address)} to a category">
+        ${TC_CATEGORIES.map((item) => `<option value="${esc(item.name)}" ${item.name === current ? "selected" : ""}>${esc(item.name)}</option>`).join("")}
+      </select>
+    </label>
+  `;
+}
+
 function toggleSentDeal(id) {
   const dealId = Number(id);
   if (state.expandedSent.has(dealId)) state.expandedSent.delete(dealId);
@@ -315,20 +379,109 @@ function toggleSentDeal(id) {
   renderBoard();
 }
 
-function sentDealRow(deal) {
+function toggleTcFilter(name) {
+  const next = String(name || "");
+  state.tcFilter = state.tcFilter === next ? "" : next;
+  renderBoard();
+  if (state.tcFilter) {
+    document.getElementById(`tc-cat-${tcSlug(state.tcFilter)}`)?.scrollIntoView({ block: "start" });
+  }
+}
+
+async function saveTcCategory(select) {
+  const dealId = Number(select.dataset.tcCategory);
+  const tcCategory = select.value;
+  const previous = state.deals.find((deal) => deal.id === dealId);
+  try {
+    const { data } = await api(`/api/deals/${dealId}/tc-category`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tcCategory }),
+    });
+    state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
+    toast(`Moved to ${data.tcCategory || tcCategory}`);
+    renderBoard();
+  } catch (error) {
+    if (previous) select.value = tcCategoryOf(previous);
+    toast(error.message || "Could not update the category.");
+  }
+}
+
+function sentDealRow(deal, index) {
   const open = state.expandedSent.has(deal.id);
   const pushed = prettyDate(deal.sentAt) || "Sent";
+  const category = tcCategoryOf(deal);
   return `
-    <article class="card sent-deal ${open ? "sent-open" : "collapsed"}" id="deal-${deal.id}">
-      <button class="sent-head" type="button" data-toggle-sent="${deal.id}" aria-expanded="${open ? "true" : "false"}">
-        <span class="sent-copy">
-          <strong>${esc(deal.address)}</strong>
-          <span class="meta">${esc(deal.rep || "Unassigned")} · Sent to TC Docs · ${esc(pushed)}</span>
-        </span>
-        <span class="chevron" aria-hidden="true">${open ? "▾" : "▸"}</span>
-      </button>
+    <article class="card sent-deal ${open ? "sent-open" : "collapsed"}" id="deal-${deal.id}" style="--tc-accent:${esc(tcAccent(category))}">
+      <div class="sent-head">
+        <button class="sent-toggle" type="button" data-toggle-sent="${deal.id}" aria-expanded="${open ? "true" : "false"}">
+          <span class="sent-num">${index}</span>
+          <span class="sent-copy">
+            <strong>${esc(deal.address)}</strong>
+            <span class="meta">${esc(deal.rep || "Unassigned")} · Sent to TC Docs · ${esc(pushed)}</span>
+          </span>
+          <span class="chevron" aria-hidden="true">${open ? "▾" : "▸"}</span>
+        </button>
+        ${tcCategorySelect(deal)}
+      </div>
       ${open ? `<div class="sent-body">${dealCard(deal, false, true)}</div>` : ""}
     </article>
+  `;
+}
+
+function tcSection(category, deals, { emptyOk = true } = {}) {
+  if (!emptyOk && !deals.length) return "";
+  return `
+    <section class="tc-section" id="tc-cat-${tcSlug(category.name)}" style="--tc-accent:${esc(category.accent)}">
+      <header class="tc-section-head">
+        <h3>${esc(category.name)}</h3>
+        <span class="tc-count">(${deals.length})</span>
+      </header>
+      ${deals.length ? `<div class="stack">${deals.map((deal, index) => sentDealRow(deal, index + 1)).join("")}</div>` : ""}
+    </section>
+  `;
+}
+
+function pipelineSummary(deals) {
+  const activeCount = deals.filter((deal) => TC_ACTIVE_CATEGORIES.some((item) => item.name === tcCategoryOf(deal))).length;
+  const chips = TC_CATEGORIES.map((item) => {
+    const count = dealsInTcCategory(deals, item.name).length;
+    const active = state.tcFilter === item.name;
+    return `<button class="tc-chip${active ? " active" : ""}" type="button" data-tc-filter="${esc(item.name)}" style="--tc-accent:${esc(item.accent)}">${esc(item.name)} <strong>${count}</strong></button>`;
+  }).join("");
+  return `
+    <div class="tc-summary">
+      <button class="tc-total${state.tcFilter ? "" : " active"}" type="button" data-tc-filter="">Active Pipeline <strong>${activeCount}</strong></button>
+      <div class="tc-chips">${chips}</div>
+    </div>
+  `;
+}
+
+function sentPipeline(deals) {
+  const filter = state.tcFilter;
+  const active = TC_ACTIVE_CATEGORIES.filter((item) => !filter || item.name === filter);
+  const closed = TC_CLOSED_CATEGORIES.filter((item) => !filter || item.name === filter);
+  const closedDeals = deals.filter((deal) => TC_CLOSED_CATEGORIES.some((item) => item.name === tcCategoryOf(deal)));
+  const filteringClosed = !!filter && TC_CLOSED_CATEGORIES.some((item) => item.name === filter);
+  const showClosed = filteringClosed || (!filter && closedDeals.length > 0);
+  const closedEmpty = closedDeals.length === 0;
+  return `
+    ${pipelineSummary(deals)}
+    <div class="tc-pipeline">
+      ${filteringClosed ? "" : `<h2 class="tc-group">Active Pipeline</h2>`}
+      ${active.map((item) => tcSection(item, dealsInTcCategory(deals, item.name))).join("")}
+      ${showClosed ? `
+        <div class="tc-closed">
+          <h2 class="tc-group">Closed / Historical</h2>
+          ${closed.map((item) => tcSection(item, dealsInTcCategory(deals, item.name), { emptyOk: true })).join("")}
+        </div>
+      ` : closedEmpty && !filter ? `
+        <details class="tc-closed collapsed-closed">
+          <summary>Closed / Historical (0)</summary>
+          ${TC_CLOSED_CATEGORIES.map((item) => tcSection(item, [], { emptyOk: true })).join("")}
+        </details>
+      ` : ""}
+    </div>
   `;
 }
 
@@ -354,7 +507,7 @@ function renderBoard() {
     <div class="filters">
       <select class="pill" data-rep>${reps.map((rep) => `<option value="${esc(rep)}" ${rep === state.rep ? "selected" : ""}>${rep === "all" ? "All reps" : esc(rep)}</option>`).join("")}</select>
     </div>
-    ${deals.length ? `<div class="stack">${sentView ? deals.map(sentDealRow).join("") : deals.map((deal) => dealCard(deal)).join("")}</div>` : `<p class="empty">${sentView ? "No deals have been sent to TC Docs yet." : "No acquisitions files still need action."}</p>`}
+    ${sentView ? `${deals.length ? "" : `<p class="empty">No deals have been sent to TC Docs yet.</p>`}${sentPipeline(deals)}` : (deals.length ? `<div class="stack">${deals.map((deal) => dealCard(deal)).join("")}</div>` : `<p class="empty">No acquisitions files still need action.</p>`)}
     ${!sentView && state.me?.role === "manager" ? `<details class="more"><summary>Team accounts</summary>
       <form class="form-card" id="account-add">
         <label>Name<input name="name" required /></label>
