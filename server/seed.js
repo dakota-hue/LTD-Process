@@ -1,16 +1,88 @@
 import { many, run } from "./db.js";
 import { ensureTemplate, retireRemovedReps, upgradeRepTokens } from "./logic.js";
+import { calendarConfigured, cancelNathanSlot } from "./nathan-calendar.js";
+import { cancelOpenHouseSlot } from "./kane-calendar.js";
 import { randomUUID } from "node:crypto";
 
 const SEEDED_ENVELOPE = "02AE7E60-06B3-884D-83F2-CF612F2DFACC";
+const CITY_STATE_ZIP = new Set(["fort", "wayne", "in", "indiana", "46815"]);
 
 export async function seed() {
   await ensureTemplate();
   await removeSeededContract();
+  await removeLiveTestDeals();
   await retireRemovedReps();
   await upgradeRepTokens();
   await assignFileIds();
   return false;
+}
+
+export function isLiveTestDealStreet(street) {
+  const tokens = streetTokens(street);
+  if (tokens.length < 2) return false;
+  if (tokens[0] === "2210" && tokens[1] === "inwood") {
+    return restIsSameProperty(tokens.slice(2), new Set(["dr", "drive"]));
+  }
+  if (tokens[0] === "123" && tokens[1] === "main") {
+    return restIsSameProperty(tokens.slice(2), new Set(["st", "street"]));
+  }
+  return false;
+}
+
+export async function removeLiveTestDeals() {
+  const rows = await many(
+    "SELECT id, street, photo_calendar_event_id, open_house_calendar_event_id FROM deals",
+  );
+  const removed = [];
+  for (const row of rows) {
+    if (!isLiveTestDealStreet(row.street)) continue;
+    const calendarsCleared = await cancelTestDealCalendars(row);
+    if (!calendarsCleared) {
+      console.error(`startup cleanup kept test deal ${row.id} until calendar cancel succeeds`);
+      continue;
+    }
+    await deleteDealRecords(row.id);
+    removed.push({ id: row.id, street: row.street });
+    console.log(`startup cleanup removed test deal ${row.id}`);
+  }
+  return removed;
+}
+
+function streetTokens(street) {
+  return String(street || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function restIsSameProperty(rest, suffixes) {
+  const leftover = rest[0] && suffixes.has(rest[0]) ? rest.slice(1) : rest;
+  return leftover.every((token) => CITY_STATE_ZIP.has(token) || /^\d{5}$/.test(token));
+}
+
+async function cancelTestDealCalendars(deal) {
+  if (deal.photo_calendar_event_id) {
+    const canceled = await cancelNathanSlot(deal.photo_calendar_event_id);
+    if (calendarConfigured() && !canceled.ok) return false;
+  }
+  if (deal.open_house_calendar_event_id) {
+    const canceled = await cancelOpenHouseSlot(deal.open_house_calendar_event_id);
+    if (calendarConfigured() && !canceled.ok) return false;
+  }
+  return true;
+}
+
+async function deleteDealRecords(dealId) {
+  await run("DELETE FROM files WHERE deal_id = ?", [dealId]);
+  await run("DELETE FROM tasks WHERE deal_id = ?", [dealId]);
+  await run("DELETE FROM activity WHERE deal_id = ?", [dealId]);
+  await run("DELETE FROM notifications WHERE deal_id = ?", [dealId]);
+  await run("DELETE FROM contacts WHERE deal_id = ?", [dealId]);
+  await run("DELETE FROM utilities WHERE deal_id = ?", [dealId]);
+  await run("DELETE FROM expenses WHERE deal_id = ?", [dealId]);
+  await run("DELETE FROM deals WHERE id = ?", [dealId]);
 }
 
 async function removeSeededContract() {
@@ -19,11 +91,7 @@ async function removeSeededContract() {
     [SEEDED_ENVELOPE],
   );
   for (const row of rows) {
-    await run("DELETE FROM files WHERE deal_id = ?", [row.id]);
-    await run("DELETE FROM tasks WHERE deal_id = ?", [row.id]);
-    await run("DELETE FROM activity WHERE deal_id = ?", [row.id]);
-    await run("DELETE FROM notifications WHERE deal_id = ?", [row.id]);
-    await run("DELETE FROM deals WHERE id = ?", [row.id]);
+    await deleteDealRecords(row.id);
   }
 }
 
