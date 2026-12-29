@@ -76,7 +76,7 @@ import { STAGES } from "./template.js";
 import { CALENDAR_UNAVAILABLE, nathanAvailability } from "./nathan-calendar.js";
 import { CALENDAR_UNAVAILABLE as OPEN_HOUSE_CALENDAR_UNAVAILABLE, openHouseAvailability } from "./kane-calendar.js";
 import { renderOpenHouseCancelPage } from "./open-house-cancel-page.js";
-import { applyResimpliCallback, queueResimpliSync, storedSignedContract } from "./resimpli-sync.js";
+import { applyResimpliCallback, listPendingResimpliDeals, queueResimpliSync, storedSignedContract } from "./resimpli-sync.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const upload = multer({
@@ -400,6 +400,10 @@ export async function buildApp() {
       rep_email_sent: repEmailSent,
       ...(repEmailError ? { rep_email_error: repEmailError } : {}),
     });
+  }));
+  app.get("/api/integrations/deals/pending-resimpli-sync", asyncRoute(async (req, res) => {
+    await requireIntegrationKey(req);
+    res.json({ ok: true, deals: await listPendingResimpliDeals() });
   }));
   app.get("/api/integrations/deals/:id/contract", asyncRoute(async (req, res) => {
     await requireIntegrationKey(req);

@@ -253,7 +253,7 @@ const sent = await fetch(`${base}/api/deals/${createdBody.id}/sent`, { method: "
 const sentBody = await sent.json();
 assert(sent.ok && sentBody.sent && sentBody.sentAt, "mark sent to TC stays in the app");
 assert(sentBody.emailStatus?.sent === false && /Resend API key/.test(sentBody.emailStatus.reason || ""), "push to TC reports that the handoff email is not configured");
-assert(!sentBody.resimpliSyncStatus, "missing REsimpli webhook config does not fail Push to TC");
+assert(sent.ok && sentBody.sent && sentBody.resimpliSyncStatus === "pending", "missing REsimpli webhook config still marks Push to TC pending");
 const { formatHandoffEmail } = await import("./handoff-email.js");
 const photosOnlyMail = formatHandoffEmail(photosOnlySaved);
 assert(photosOnlyMail.text.includes("Photos: Provided via Photos link") && photosOnlyMail.text.includes("Photos link: https://photos.example.com/link-only"), "the TC handoff email shows Photos provided via the Photos link when no date was booked");
@@ -1766,6 +1766,9 @@ globalThis.fetch = async (url, options = {}) => {
     if (webhookMode === "fail") {
       return new Response("unavailable", { status: 503, headers: { "content-type": "text/plain" } });
     }
+    if (webhookMode === "unauthorized") {
+      return new Response(JSON.stringify({ message: "Missing Authorization header" }), { status: 401, headers: { "content-type": "application/json" } });
+    }
     return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
   }
   return resimpliFetch(url, options);
@@ -1880,6 +1883,54 @@ const manualSync = await fetch(`${base}/api/deals/${retryDeal.id}/resimpli-sync`
 const manualSyncBody = await manualSync.json();
 assert(manualSync.ok && manualSyncBody.resimpliSyncStatus === "pending", "Sync to REsimpli fires the same webhook for a pushed deal");
 assert(await waitFor(() => webhookCalls.filter((call) => call.body.dealId === String(retryDeal.id)).length >= 3), "manual Sync to REsimpli posts the webhook again");
+
+const unauthorizedDeal = await readyResimpliDeal("33 REsimpli Unauthorized Ave", { envelope: "ENV-RESIMPLI-401" });
+webhookMode = "unauthorized";
+const unauthorizedPush = await fetch(`${base}/api/deals/${unauthorizedDeal.id}/sent`, { method: "POST" });
+const unauthorizedPushBody = await unauthorizedPush.json();
+assert(unauthorizedPush.ok && unauthorizedPushBody.sent && unauthorizedPushBody.resimpliSyncStatus === "pending", "Push to TC stays pending when the webhook returns 401");
+assert(await waitFor(() => webhookCalls.some((call) => call.body.dealId === String(unauthorizedDeal.id))), "a 401 webhook is still attempted");
+await new Promise((resolve) => setTimeout(resolve, 80));
+const unauthorizedView = await fetch(`${base}/api/deals/${unauthorizedDeal.id}`).then((res) => res.json());
+assert(unauthorizedView.resimpliSyncStatus === "pending" && !unauthorizedView.resimpliSyncError, "a webhook 401 leaves REsimpli sync pending");
+
+const pendingQueueUnauth = await nativeFetch(`${base}/api/integrations/deals/pending-resimpli-sync`);
+assert(pendingQueueUnauth.status === 401, "the pending REsimpli queue requires the intake key");
+const pendingQueueBadKey = await nativeFetch(`${base}/api/integrations/deals/pending-resimpli-sync`, {
+  headers: { "x-intake-key": "wrong-key" },
+});
+assert(pendingQueueBadKey.status === 401, "a wrong intake key cannot read the pending REsimpli queue");
+
+const { run: pendingRun } = await import("./db.js");
+await pendingRun("UPDATE deals SET resimpli_sync_status = NULL, resimpli_sync_error = NULL WHERE id = ?", [unauthorizedDeal.id]);
+const pendingQueue = await nativeFetch(`${base}/api/integrations/deals/pending-resimpli-sync`, {
+  headers: { Authorization: `Bearer ${process.env.INTAKE_API_KEY}` },
+});
+const pendingQueueBody = await pendingQueue.json();
+assert(pendingQueue.ok && pendingQueueBody.ok === true && Array.isArray(pendingQueueBody.deals), "the pending REsimpli queue returns deals for a valid intake key");
+const queuedUnauthorized = pendingQueueBody.deals.find((deal) => deal.dealId === String(unauthorizedDeal.id));
+assert(!!queuedUnauthorized, "pushed deals with a null REsimpli status appear in the pending queue");
+assert(queuedUnauthorized.address === "33 REsimpli Unauthorized Ave" && queuedUnauthorized.callbackUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${unauthorizedDeal.id}/resimpli-sync`, "pending queue deals reuse the webhook payload fields");
+assert(["dealId", "address", "sellerName", "sellerPhone", "sellerEmail", "repName", "repEmail", "arvLink", "arvWarning", "photosStatus", "photosScheduledAt", "photosLink", "openHouseStatus", "openHouseScheduledAt", "additionalNotes", "pushedAt", "callbackUrl"].every((key) => Object.prototype.hasOwnProperty.call(queuedUnauthorized, key)), "pending queue deals include every webhook payload field");
+assert(pendingQueueBody.deals.some((deal) => deal.dealId === String(retryDeal.id)), "manual Sync leaves the deal pending in the pull queue");
+assert(!pendingQueueBody.deals.some((deal) => deal.dealId === String(pendingDeal.id)), "synced deals stay out of the pending REsimpli queue");
+
+const failedForQueue = await nativeFetch(`${base}/api/integrations/deals/${retryDeal.id}/resimpli-sync`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "x-intake-key": process.env.INTAKE_API_KEY },
+  body: JSON.stringify({ status: "failed", error: "Lead could not be created" }),
+});
+assert(failedForQueue.ok, "the callback can mark a retried deal failed for queue exclusion");
+const pendingQueueAfterFail = await nativeFetch(`${base}/api/integrations/deals/pending-resimpli-sync`, {
+  headers: { "x-intake-key": process.env.INTAKE_API_KEY },
+});
+const pendingQueueAfterFailBody = await pendingQueueAfterFail.json();
+assert(!pendingQueueAfterFailBody.deals.some((deal) => deal.dealId === String(retryDeal.id)), "failed deals stay out of the pending REsimpli queue");
+assert(!pendingQueueAfterFailBody.deals.some((deal) => deal.dealId === String(pendingDeal.id)), "synced deals remain excluded from the pending REsimpli queue");
+
+webhookMode = "ok";
+const resyncFailed = await fetch(`${base}/api/deals/${retryDeal.id}/resimpli-sync`, { method: "POST" });
+assert(resyncFailed.ok && (await resyncFailed.json()).resimpliSyncStatus === "pending", "manual Sync to REsimpli sets a failed deal back to pending");
 
 globalThis.fetch = resimpliFetch;
 delete process.env.RESIMPLI_SYNC_WEBHOOK_URL;

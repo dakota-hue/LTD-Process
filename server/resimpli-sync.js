@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { asBuffer, one, run } from "./db.js";
+import { asBuffer, many, one, run } from "./db.js";
 import { appOrigin } from "./handoff-email.js";
 
 const WEBHOOK_TIMEOUT_MS = 15000;
@@ -146,11 +146,25 @@ async function postWebhook(config, rawBody) {
   }
 }
 
-async function markSyncFailed(dealId, message) {
-  await run(
-    "UPDATE deals SET resimpli_sync_status = 'failed', resimpli_sync_error = ?, updated_at = ? WHERE id = ?",
-    [String(message || "REsimpli sync failed.").slice(0, 500), nowIso(), Number(dealId)],
-  );
+function dealWasPushed(extras) {
+  try {
+    const parsed = extras && typeof extras === "object" ? extras : JSON.parse(String(extras || "{}"));
+    return parsed?.sentToTc === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function listPendingResimpliDeals() {
+  const rows = await many("SELECT id, extras, resimpli_sync_status FROM deals ORDER BY id");
+  const deals = [];
+  for (const row of rows) {
+    if (!dealWasPushed(row.extras)) continue;
+    const status = String(row.resimpli_sync_status || "").trim();
+    if (status && status !== "pending") continue;
+    deals.push(await buildResimpliPayload(row.id));
+  }
+  return deals;
 }
 
 export async function deliverResimpliWebhook(dealId) {
@@ -167,23 +181,22 @@ export async function deliverResimpliWebhook(dealId) {
     const message = result.network
       ? "Could not reach the REsimpli sync webhook."
       : `REsimpli sync webhook returned ${result.status}.`;
-    await markSyncFailed(dealId, message);
+    console.error("REsimpli sync webhook failed", message);
     return { ok: false, error: message };
   }
   return { ok: true };
 }
 
 export async function queueResimpliSync(dealId) {
-  if (!resimpliWebhookConfig()) return { skipped: true };
   const deal = await one("SELECT id FROM deals WHERE id = ?", [Number(dealId)]);
   if (!deal) return { skipped: true };
   await run(
     "UPDATE deals SET resimpli_sync_status = 'pending', resimpli_sync_error = NULL, updated_at = ? WHERE id = ?",
     [nowIso(), Number(dealId)],
   );
+  if (!resimpliWebhookConfig()) return { pending: true };
   void deliverResimpliWebhook(dealId).catch((error) => {
-    console.error("REsimpli sync failed", error?.message || "unknown error");
-    markSyncFailed(dealId, "REsimpli sync failed.").catch(() => undefined);
+    console.error("REsimpli sync webhook failed", error?.message || "unknown error");
   });
   return { pending: true };
 }

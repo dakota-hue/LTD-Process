@@ -474,6 +474,7 @@ export function isPublicAuthPath(routePath) {
   ) {
     return true;
   }
+  if (routePath === "/api/integrations/deals/pending-resimpli-sync") return true;
   if (/^\/api\/integrations\/deals\/\d+\/(contract|resimpli-sync)$/.test(routePath)) return true;
   if (/^\/api\/open-house\/cancel\/[a-z0-9._~-]+$/.test(routePath)) return true;
   if (/^\/api\/auth\/setup-link\/[a-z0-9._~-]+$/.test(routePath)) return true;
