@@ -34,6 +34,7 @@ function when(value) {
 function stepLine(step, kind) {
   if (!step) return "";
   if (kind === "photos") {
+    if (step.values?.sellerUnavailable === "yes") return "Seller not available for photos";
     if (step.values?.datetime) return when(step.values.datetime);
     if (step.values?.answer === "yes") return step.values.datetime ? when(step.values.datetime) : "Scheduled";
     if (step.values?.answer === "no") {
@@ -43,6 +44,7 @@ function stepLine(step, kind) {
     return "";
   }
   if (kind === "openhouse") {
+    if (step.values?.sellerUnavailable === "yes") return "Seller not available for open house";
     if (step.values?.datetime) return when(step.values.datetime);
     if (step.values?.asked === "yes" || step.values?.asked === "no" || step.values?.answer === "no") {
       return "Asked seller, not scheduled yet";

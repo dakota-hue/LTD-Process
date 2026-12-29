@@ -237,8 +237,13 @@ function requireHttpUrl(value, label) {
   return safe;
 }
 
+function sellerUnavailable(values) {
+  return values?.sellerUnavailable === "yes" || values?.sellerUnavailable === true;
+}
+
 export function openHouseStepSatisfied(task) {
   const values = parseJson(task?.gate_json, {});
+  if (sellerUnavailable(values)) return true;
   if (String(values.datetime || "").trim()) return true;
   if (values.asked === "yes" || values.asked === "no") return true;
   if (values.answer === "yes" && String(values.datetime || "").trim()) return true;
@@ -248,6 +253,7 @@ export function openHouseStepSatisfied(task) {
 
 export function photosStepSatisfied(task, deal = null) {
   const values = parseJson(task?.gate_json, {});
+  if (sellerUnavailable(values)) return true;
   if (deal?.photo_slot_start_iso || values.photoSlotStartIso) return true;
   if (readHttpUrl(deal?.photos_url)) return true;
   if (values.answer === "yes" && String(values.datetime || "").trim()) return true;
@@ -268,7 +274,7 @@ export function evaluateTask(task, files, deal = null) {
     if (photosStepSatisfied(task, deal)) return { satisfied: true, missing: [], auto: false };
     return {
       satisfied: false,
-      missing: [{ severity: "amber", message: "Pick a scheduled photo date or paste a photos link." }],
+      missing: [{ severity: "amber", message: "Pick a scheduled photo date, paste a photos link, or mark the seller not available for photos." }],
       auto: false,
     };
   }
@@ -276,7 +282,7 @@ export function evaluateTask(task, files, deal = null) {
     if (openHouseStepSatisfied(task)) return { satisfied: true, missing: [], auto: false };
     return {
       satisfied: false,
-      missing: [{ severity: "amber", message: "Schedule the open house or record that the seller was asked." }],
+      missing: [{ severity: "amber", message: "Schedule the open house, record that the seller was asked, or mark the seller not available for open house." }],
       auto: false,
     };
   }
@@ -1093,15 +1099,27 @@ async function clearPhotoSchedule(deal, gateState) {
   return gateState;
 }
 
-async function applyPhotoSchedule(deal, previous, gateState) {
+async function applyPhotoSchedule(deal, previous, gateState, incoming = {}) {
+  const markingUnavailable = incoming.sellerUnavailable === "yes" || incoming.sellerUnavailable === true;
+  if (markingUnavailable) {
+    const cleared = await clearPhotoSchedule(deal, gateState);
+    cleared.sellerUnavailable = "yes";
+    cleared.asked = "";
+    return cleared;
+  }
   const clearing = gateState.clear === true || gateState.answer === "no" || gateState.answer === "clear";
-  if (clearing) return clearPhotoSchedule(deal, gateState);
+  if (clearing) {
+    const cleared = await clearPhotoSchedule(deal, gateState);
+    cleared.sellerUnavailable = "";
+    return cleared;
+  }
   const startIso = parsePhotoSlot(gateState.photoSlotStartIso || gateState.photo_slot_start_iso || (gateState.answer === "yes" ? gateState.datetime : ""));
   if (!startIso) return gateState;
   const bookedIso = deal.photo_slot_start_iso || previous.photoSlotStartIso || previous.photo_slot_start_iso || "";
   if (deal.photo_calendar_event_id && sameSlot(bookedIso, startIso)) {
     gateState.datetime = formatLocalDatetime(startIso);
     gateState.photoSlotStartIso = startIso;
+    gateState.sellerUnavailable = "";
     return gateState;
   }
   const endIso = new Date(Date.parse(startIso) + 60 * 60 * 1000).toISOString();
@@ -1124,6 +1142,7 @@ async function applyPhotoSchedule(deal, previous, gateState) {
   gateState.datetime = formatLocalDatetime(savedStart);
   gateState.photoSlotStartIso = savedStart;
   gateState.answer = "yes";
+  gateState.sellerUnavailable = "";
   return gateState;
 }
 
@@ -1146,15 +1165,30 @@ export async function submitTask(dealId, taskId, actor, values, uploads) {
   let gateState = { ...parseJson(task.gate_json, {}), ...values };
   if (values.checks && typeof values.checks === "object") gateState.checks = values.checks;
   if (task.template_key === "acq.photos") {
-    gateState = await applyPhotoSchedule(deal, parseJson(task.gate_json, {}), gateState);
+    gateState = await applyPhotoSchedule(deal, parseJson(task.gate_json, {}), gateState, values);
     deal = await loadDeal(dealId);
   }
   if (task.template_key === "acq.openhouse") {
-    if (gateState.clear === true) {
+    if (values.sellerUnavailable === "yes" || values.sellerUnavailable === true) {
+      gateState.sellerUnavailable = "yes";
       gateState.answer = "";
       gateState.datetime = "";
       gateState.asked = "";
       gateState.calendly = "";
+    } else if (gateState.clear === true) {
+      gateState.answer = "";
+      gateState.datetime = "";
+      gateState.asked = "";
+      gateState.calendly = "";
+      gateState.sellerUnavailable = "";
+    } else if (String(values.datetime || "").trim()) {
+      gateState.datetime = values.datetime;
+      gateState.answer = "yes";
+      gateState.asked = "";
+      gateState.sellerUnavailable = "";
+    } else if (values.asked === "yes" || values.asked === "no") {
+      gateState.asked = values.asked;
+      gateState.sellerUnavailable = "";
     }
     delete gateState.clear;
     if (String(gateState.datetime || "").trim()) gateState.answer = "yes";
@@ -1393,6 +1427,7 @@ export async function acqView(dealId, scopeToken = "") {
         answer: values.answer || "",
         datetime: values.datetime || "",
         asked: values.asked || "",
+        sellerUnavailable: values.sellerUnavailable || "",
         photoSlotStartIso: key === "acq.photos" ? (deal.photo_slot_start_iso || values.photoSlotStartIso || "") : "",
       },
       file: file ? { id: file.public_id, name: file.display_name, url: fileUrl(file.public_id) } : null,
