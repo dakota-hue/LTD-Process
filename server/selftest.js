@@ -899,27 +899,37 @@ assert(!loginStatusBody.address && !loginStatusBody.seller && !loginStatusBody.p
 const hiddenDeal = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}`);
 const hiddenDealBody = await hiddenDeal.json().catch(() => ({}));
 assert(hiddenDeal.status === 401 && !hiddenDealBody.address && !hiddenDealBody.seller, "deal data stays hidden until the rep creates a login");
-const shortSetup = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/setup`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ name: "Dominick", password: "short", confirm: "short" }),
-});
-assert(shortSetup.status === 400, "first-time setup keeps the existing password rule");
-const mismatchSetup = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/setup`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ name: "Dominick", password: "dominick-password", confirm: "dominick-other" }),
-});
-assert(mismatchSetup.status === 400, "first-time setup requires matching passwords");
-const createdLogin = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/setup`, {
+const checklistSetup = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/setup`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ name: "Dominick", password: "dominick-password", confirm: "dominick-password" }),
 });
+const taskSetup = await nativeFetch(`${base}/api/task/${dominickBody.deal.repToken}/setup`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name: "Dominick", password: "dominick-password", confirm: "dominick-password" }),
+});
+const checklistSetupCookies = typeof checklistSetup.headers.getSetCookie === "function" ? checklistSetup.headers.getSetCookie() : [];
+assert(checklistSetup.status === 404 && taskSetup.status === 404, "checklist-link setup is rejected");
+assert(!checklistSetupCookies.some((item) => item.startsWith("ltd_session=")), "checklist-link setup does not create a session");
+const { takeCapturedAuthMail } = await import("./handoff-email.js");
+takeCapturedAuthMail();
+const dominickSetupLink = await nativeFetch(`${base}/api/auth/request-link`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "dominick@selltoltd.com", purpose: "setup" }),
+});
+const dominickSetupMail = takeCapturedAuthMail();
+assert(dominickSetupLink.ok && dominickSetupMail.length === 1 && dominickSetupMail[0].to === "dominick@selltoltd.com", "emailed setup still works for a first-time rep");
+const createdLogin = await nativeFetch(`${base}/api/auth/setup-link`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ token: dominickSetupMail[0].token, password: "dominick-password", confirm: "dominick-password" }),
+});
 const createdLoginCookies = typeof createdLogin.headers.getSetCookie === "function" ? createdLogin.headers.getSetCookie() : [];
 const dominickCookie = createdLoginCookies.map((item) => item.split(";")[0]).join("; ");
 const createdLoginBody = await createdLogin.json();
-assert(createdLogin.ok && createdLoginBody.account?.role === "team" && dominickCookie.includes("ltd_session="), "first-time setup creates a team session");
+assert(createdLogin.ok && createdLoginBody.account?.role === "team" && dominickCookie.includes("ltd_session="), "emailed setup creates a team session");
 const afterSetup = await asUser(dominickCookie, `/api/checklist/${dominickBody.deal.repToken}`);
 const afterSetupBody = await afterSetup.json();
 assert(afterSetup.ok && afterSetupBody.address === "21 Setup Ave", "a newly created rep login opens that deal checklist");
@@ -928,16 +938,17 @@ const reusedSetup = await nativeFetch(`${base}/api/checklist/${dominickBody.deal
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ name: "Dominick", password: "another-password", confirm: "another-password" }),
 });
-assert(reusedSetup.status === 409, "setup cannot be reused once a password exists");
+assert(reusedSetup.status === 404, "checklist-link setup stays closed after a password exists");
 const closedStatus = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}/login`).then((res) => res.json());
 assert(closedStatus.needsSetup === false && closedStatus.email === "dominick@selltoltd.com", "a claimed rep link no longer offers account creation");
+const signedOutAfterPassword = await nativeFetch(`${base}/api/checklist/${dominickBody.deal.repToken}`);
+assert(signedOutAfterPassword.status === 401, "after a password exists, the deal link still requires normal sign-in");
 const dominickBoard = await asUser(dominickCookie, "/api/deals").then((res) => res.json());
 assert(dominickBoard.deals.length === 1 && dominickBoard.deals[0].id === dominickBody.deal.id, "a newly created rep sees only their own deal");
 assert(!dominickBoard.deals.some((deal) => deal.id === kaneDealBody.id || deal.id === createdBody.id), "a newly created rep cannot see other reps' deals");
 const dominickOther = await asUser(dominickCookie, `/api/deals/${kaneDealBody.id}`);
 assert(dominickOther.status === 403, "a newly created rep cannot open another rep's deal");
 
-const { takeCapturedAuthMail } = await import("./handoff-email.js");
 takeCapturedAuthMail();
 const unknownLink = await nativeFetch(`${base}/api/auth/request-link`, {
   method: "POST",
@@ -965,6 +976,16 @@ const claimed = await nativeFetch(`${base}/api/auth/setup-link`, {
 });
 const claimedCookies = typeof claimed.headers.getSetCookie === "function" ? claimed.headers.getSetCookie() : [];
 assert(claimed.ok && claimedCookies.some((item) => item.startsWith("ltd_session=")), "claiming a setup link signs the rep in");
+const claimedBody = await claimed.json();
+const rocelieCookie = claimedCookies.map((item) => item.split(";")[0]).join("; ");
+assert(claimedBody.account?.role === "manager" && claimedBody.account?.email === "rocelie@selltoltd.com", "Rocelie setup creates a manager account");
+const rocelieMe = await asUser(rocelieCookie, "/api/me").then((res) => res.json());
+assert(rocelieMe.role === "manager", "Rocelie signs in with manager-level access");
+const rocelieBoard = await asUser(rocelieCookie, "/api/deals").then((res) => res.json());
+assert(rocelieBoard.deals.some((deal) => deal.id === createdBody.id) && rocelieBoard.deals.some((deal) => deal.id === kaneDealBody.id) && rocelieBoard.deals.some((deal) => deal.id === dominickBody.deal.id), "Rocelie can see every deal");
+assert(rocelieBoard.deals.some((deal) => deal.id === createdBody.id && deal.sent), "Rocelie can see Sent to TC Docs deals");
+const rocelieOther = await asUser(rocelieCookie, `/api/deals/${kaneDealBody.id}`);
+assert(rocelieOther.ok, "Rocelie can open another rep's deal");
 const reusedClaim = await nativeFetch(`${base}/api/auth/setup-link`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -1097,7 +1118,9 @@ assert(!appSource.includes('error.status === 401 && state.route?.name !== "share
 assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resend"), "the desk has no Resend TC Email button");
 assert(appSource.includes("handoff email sent to ${status.to}") && !appSource.includes("dakota@selltoltd.com") && !appSource.includes("sent to Dakota"), "Push to TC confirmation uses the actual handoff recipient");
 assert(!appSource.includes("Create manager account") && !appSource.includes("setupCode"), "the desk shows only the normal sign-in page");
-assert(appSource.includes("Create your LTD Process login") && appSource.includes("First time here? Set up your login") && appSource.includes("Forgot Password"), "the desk offers first-time setup and password reset");
+assert(!appSource.includes("Create your LTD Process login") && !appSource.includes("/setup`,") && appSource.includes("First time here? Set up password") && appSource.includes("Send setup link") && appSource.includes("Forgot Password"), "the desk offers emailed first-time setup and password reset");
+assert(appSource.includes("This deal link cannot create a password") && appSource.includes("Set up password to open this checklist"), "a first-time deal link asks for an emailed setup link");
+assert(!/publish review|security review|checklist-link password/i.test(appSource), "UI copy does not mention a review");
 assert(appSource.includes("Sent to TC Docs") && appSource.includes("sent-deal") && appSource.includes("collapsed"), "pushed deals move into a collapsed Sent to TC Docs tab");
 assert(["New Contracts", "Needs photos", "Photos Scheduled", "In Dispo Process", "Waiting on seller (all docs good)", "Seller Issues (Active lawsuits)", "Seller Ghosting", "Needs renegotiated", "Needs Scheduled", "In Project Management", "On Market", "Scheduled to close", "PLOTS", "SOLD", "Affidavit record only", "RELEASES", "FROR"].every((name) => appSource.includes(`"${name}"`)), "Sent to TC Docs lists the 17 Master Deal Sheet categories");
 assert(appSource.includes("Active Pipeline") && appSource.includes("Closed / Historical") && appSource.includes("data-tc-category") && appSource.includes("data-tc-filter"), "Sent to TC Docs shows pipeline summary chips and a category dropdown");
@@ -1764,6 +1787,10 @@ const managerCancelDeal = await readyOpenHouseDeal("26 Manager Cancel Ave", "evt
 const managerCancel = await fetch(`${base}/api/deals/${managerCancelDeal.id}/open-house/cancel`, { method: "POST" });
 const managerCancelBody = await managerCancel.json();
 assert(managerCancel.ok && managerCancelBody.openHouseCanceledAt && managerCancelBody.cancelMessage === "Open House canceled and removed from Kane's calendar", "a manager can cancel a pushed open house from Sent to TC Docs");
+const rocelieCancelDeal = await readyOpenHouseDeal("27 Rocelie Cancel Ave", "evt-house-rocelie-cancel");
+const rocelieCancel = await asUser(rocelieCookie, `/api/deals/${rocelieCancelDeal.id}/open-house/cancel`, { method: "POST" });
+const rocelieCancelBody = await rocelieCancel.json();
+assert(rocelieCancel.ok && rocelieCancelBody.openHouseCanceledAt, "Rocelie can cancel a pushed open house from Sent to TC Docs");
 const managerSecond = await fetch(`${base}/api/deals/${managerCancelDeal.id}/open-house/cancel`, { method: "POST" });
 const managerSecondBody = await managerSecond.json();
 assert(managerSecond.ok && managerSecondBody.alreadyCanceled === true, "a second in-app cancel reports already canceled");

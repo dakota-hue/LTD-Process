@@ -1,5 +1,6 @@
-import { many, run } from "./db.js";
+import { many, one, run } from "./db.js";
 import { ensureTemplate, retireRemovedReps, upgradeRepTokens } from "./logic.js";
+import { isDeskManagerEmail } from "./fields.js";
 import { calendarConfigured, cancelNathanSlot } from "./nathan-calendar.js";
 import { cancelOpenHouseSlot } from "./kane-calendar.js";
 import { randomUUID } from "node:crypto";
@@ -14,7 +15,26 @@ export async function seed() {
   await retireRemovedReps();
   await upgradeRepTokens();
   await assignFileIds();
+  await ensureDeskManagers();
   return false;
+}
+
+export async function ensureDeskManagers() {
+  const email = "rocelie@selltoltd.com";
+  if (!isDeskManagerEmail(email)) return;
+  const existing = await one("SELECT id, role, name, tc_name FROM users WHERE lower(email) = ?", [email]);
+  if (!existing) {
+    await run(
+      "INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code) VALUES (?, ?, 'manager', 'Manager', '', 'Rocelie', '')",
+      ["Rocelie", email],
+    );
+    return;
+  }
+  if (existing.role === "manager" && String(existing.tc_name || "").trim()) return;
+  await run(
+    "UPDATE users SET role = 'manager', title = 'Manager', name = ?, tc_name = ? WHERE id = ?",
+    [String(existing.name || "").trim() || "Rocelie", String(existing.tc_name || "").trim() || "Rocelie", existing.id],
+  );
 }
 
 export function isLiveTestDealStreet(street) {

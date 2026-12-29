@@ -127,6 +127,12 @@ export const HBS_EMAIL = {
   Daphne: "daphne@selltoltd.com",
 };
 
+export const DESK_MANAGER_EMAILS = ["rocelie@selltoltd.com"];
+
+export function isDeskManagerEmail(email) {
+  return DESK_MANAGER_EMAILS.includes(String(email || "").trim().toLowerCase());
+}
+
 export const TC_EMAIL = {
   Derek: "derek@selltoltd.com",
   Zach: "zach@selltoltd.com",
