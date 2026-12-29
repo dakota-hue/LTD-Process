@@ -109,7 +109,7 @@ export function formatPhotoBadge(iso) {
     month: "short",
     day: "numeric",
   }).format(instant);
-  return `${day} at ${formatTimeLabel(iso)} ET`;
+  return `${day} · ${formatTimeLabel(iso)} ET`;
 }
 
 export function formatLocalDatetime(iso) {

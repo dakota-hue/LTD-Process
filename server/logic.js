@@ -237,12 +237,29 @@ function requireHttpUrl(value, label) {
   return safe;
 }
 
+export function photosStepSatisfied(task, deal = null) {
+  const values = parseJson(task?.gate_json, {});
+  if (deal?.photo_slot_start_iso || values.photoSlotStartIso) return true;
+  if (readHttpUrl(deal?.photos_url)) return true;
+  if (values.answer === "yes" && String(values.datetime || "").trim()) return true;
+  if (values.answer === "no" && (values.asked === "yes" || values.asked === "no")) return true;
+  return false;
+}
+
 export function evaluateTask(task, files, deal = null) {
   if (task.template_key === "acq.arv") {
     if (readHttpUrl(deal?.arv_sheet_url)) return { satisfied: true, missing: [], auto: false };
     return {
       satisfied: false,
       missing: [{ severity: "red", message: "Paste the ARV sheet link." }],
+      auto: false,
+    };
+  }
+  if (task.template_key === "acq.photos") {
+    if (photosStepSatisfied(task, deal)) return { satisfied: true, missing: [], auto: false };
+    return {
+      satisfied: false,
+      missing: [{ severity: "amber", message: "Pick a scheduled photo date or paste a photos link." }],
       auto: false,
     };
   }
@@ -317,6 +334,8 @@ export async function ensureTemplate() {
   }
   await run("UPDATE template_tasks SET parallel = 'acq', instructions = ?, config = ? WHERE template_key = 'acq.arv'", [DEFAULT_TEMPLATE[0].instructions, JSON.stringify(DEFAULT_TEMPLATE[0].config || {})]);
   await run("UPDATE tasks SET instructions = ? WHERE template_key = 'acq.arv'", [DEFAULT_TEMPLATE[0].instructions]);
+  await run("UPDATE template_tasks SET parallel = 'acq', title = ?, instructions = ?, config = ? WHERE template_key = 'acq.photos'", [DEFAULT_TEMPLATE[1].title, DEFAULT_TEMPLATE[1].instructions, JSON.stringify(DEFAULT_TEMPLATE[1].config || {})]);
+  await run("UPDATE tasks SET title = ?, instructions = ?, config = ? WHERE template_key = 'acq.photos'", [DEFAULT_TEMPLATE[1].title, DEFAULT_TEMPLATE[1].instructions, JSON.stringify(DEFAULT_TEMPLATE[1].config || {})]);
   await run("UPDATE template_tasks SET parallel = 'acq' WHERE template_key IN ('acq.photos', 'acq.openhouse')");
   await run("UPDATE tasks SET parallel = 'acq' WHERE template_key IN ('acq.arv', 'acq.photos', 'acq.openhouse')");
 }
@@ -503,9 +522,9 @@ function suggestedSection(deal, tasks, flags) {
   if (flags.stuck || flags.dispoOpen) return "in_dispo";
   const photos = tasks.find((task) => task.template_key === "acq.photos");
   const arv = tasks.find((task) => task.template_key === "acq.arv");
-  if (arv && isDone(arv) && photos && !isDone(photos)) return "needs_photos";
-  if (photos && isDone(photos) && parseJson(photos.gate_json, {}).answer === "yes") return "photos_scheduled";
-  if (photos && isDone(photos)) return "needs_photos";
+  if (arv && isDone(arv) && photos && !photosStepSatisfied(photos, deal) && !isDone(photos)) return "needs_photos";
+  if (photos && (photosStepSatisfied(photos, deal) || isDone(photos)) && (deal.photo_slot_start_iso || parseJson(photos.gate_json, {}).answer === "yes" || parseJson(photos.gate_json, {}).datetime)) return "photos_scheduled";
+  if (photos && (photosStepSatisfied(photos, deal) || isDone(photos))) return "needs_photos";
   return "new_contracts";
 }
 
@@ -1040,19 +1059,25 @@ function slotUnavailableError(message = SLOT_UNAVAILABLE) {
   });
 }
 
-async function applyPhotoSchedule(deal, previous, gateState) {
-  if (gateState.answer === "no") {
-    if (deal.photo_calendar_event_id) {
-      await cancelNathanSlot(deal.photo_calendar_event_id);
-      await run(
-        "UPDATE deals SET photo_calendar_event_id = NULL, photo_slot_start_iso = NULL, updated_at = ? WHERE id = ?",
-        [nowIso(), deal.id],
-      );
-    }
-    return gateState;
+async function clearPhotoSchedule(deal, gateState) {
+  if (deal.photo_calendar_event_id) {
+    await cancelNathanSlot(deal.photo_calendar_event_id);
   }
-  if (gateState.answer !== "yes") return gateState;
-  const startIso = parsePhotoSlot(gateState.photoSlotStartIso || gateState.photo_slot_start_iso || gateState.datetime);
+  await run(
+    "UPDATE deals SET photo_calendar_event_id = NULL, photo_slot_start_iso = NULL, updated_at = ? WHERE id = ?",
+    [nowIso(), deal.id],
+  );
+  gateState.photoSlotStartIso = "";
+  gateState.datetime = "";
+  if (gateState.answer === "yes" || gateState.answer === "clear") gateState.answer = "";
+  delete gateState.clear;
+  return gateState;
+}
+
+async function applyPhotoSchedule(deal, previous, gateState) {
+  const clearing = gateState.clear === true || gateState.answer === "no" || gateState.answer === "clear";
+  if (clearing) return clearPhotoSchedule(deal, gateState);
+  const startIso = parsePhotoSlot(gateState.photoSlotStartIso || gateState.photo_slot_start_iso || (gateState.answer === "yes" ? gateState.datetime : ""));
   if (!startIso) return gateState;
   const bookedIso = deal.photo_slot_start_iso || previous.photoSlotStartIso || previous.photo_slot_start_iso || "";
   if (deal.photo_calendar_event_id && sameSlot(bookedIso, startIso)) {
@@ -1079,6 +1104,7 @@ async function applyPhotoSchedule(deal, previous, gateState) {
   );
   gateState.datetime = formatLocalDatetime(savedStart);
   gateState.photoSlotStartIso = savedStart;
+  gateState.answer = "yes";
   return gateState;
 }
 
@@ -1109,6 +1135,9 @@ export async function submitTask(dealId, taskId, actor, values, uploads) {
   const freshTask = { ...task, gate_json: JSON.stringify(gateState) };
   const evaluation = evaluateTask(freshTask, await loadFiles(dealId), deal);
   if (!evaluation.satisfied) {
+    if (task.template_key === "acq.photos" && isDone(freshTask)) {
+      await run("UPDATE tasks SET status = 'open', completed_by = NULL, completed_at = NULL WHERE id = ?", [freshTask.id]);
+    }
     await recompute(dealId, actor);
     return { ok: false, missing: evaluation.missing, filed, deal: await presentDeal(dealId) };
   }
@@ -1330,7 +1359,7 @@ export async function acqView(dealId, scopeToken = "") {
       key,
       title: task.title,
       instructions: task.instructions,
-      done: key === "acq.arv" ? !!link : isDone(task),
+      done: key === "acq.arv" ? !!link : key === "acq.photos" ? (photosStepSatisfied(task, deal) || isDone(task)) : isDone(task),
       values: {
         answer: values.answer || "",
         datetime: values.datetime || "",
@@ -1371,7 +1400,7 @@ export async function acqView(dealId, scopeToken = "") {
     photosUrl: readHttpUrl(deal.photos_url),
     photoCalendarEventId: deal.photo_calendar_event_id || "",
     photoSlotStartIso: deal.photo_slot_start_iso || "",
-    photoSlotLabel: formatPhotoBadge(deal.photo_slot_start_iso),
+    photoSlotLabel: formatPhotoBadge(deal.photo_slot_start_iso) || formatPhotoBadge(parsePhotoSlot(steps.find((step) => step.key === "acq.photos")?.values?.datetime)),
     complete,
     total: steps.length || 3,
     ready: complete === 3 && !sent,
@@ -1400,8 +1429,8 @@ export async function saveDealLinks(dealId, input, actor) {
     await run("UPDATE deals SET photos_url = ?, updated_at = ? WHERE id = ?", [url || null, nowIso(), dealId]);
   }
   const deal = await loadDeal(dealId);
+  const tasks = annotate(await loadTasks(dealId), deal);
   if (hasArv) {
-    const tasks = annotate(await loadTasks(dealId), deal);
     const arv = tasks.find((task) => task.template_key === "acq.arv");
     if (arv) {
       const evaluation = evaluateTask(arv, await loadFiles(dealId), deal);
@@ -1409,6 +1438,17 @@ export async function saveDealLinks(dealId, input, actor) {
         if (!isDone(arv)) await markComplete(arv, parseJson(arv.gate_json, {}), actor, null);
       } else if (arv.status === "complete") {
         await run("UPDATE tasks SET status = 'open', completed_by = NULL, completed_at = NULL WHERE id = ?", [arv.id]);
+      }
+    }
+  }
+  if (hasPhotos) {
+    const photos = tasks.find((task) => task.template_key === "acq.photos");
+    if (photos) {
+      const evaluation = evaluateTask(photos, await loadFiles(dealId), deal);
+      if (evaluation.satisfied) {
+        if (!isDone(photos)) await markComplete(photos, parseJson(photos.gate_json, {}), actor, null);
+      } else if (photos.status === "complete") {
+        await run("UPDATE tasks SET status = 'open', completed_by = NULL, completed_at = NULL WHERE id = ?", [photos.id]);
       }
     }
   }

@@ -24,8 +24,8 @@ export const DEFAULT_TEMPLATE = [
     stage: "acq",
     phase: "Acquisitions",
     sort: 20,
-    title: "Photos Scheduled?",
-    instructions: "Yes needs an open time on Nathan's schedule. No asks whether you asked.",
+    title: "Photos",
+    instructions: "Pick a scheduled photo date, or paste a photos link.",
     gate: "form",
     required: 1,
     optional: 0,
@@ -36,11 +36,7 @@ export const DEFAULT_TEMPLATE = [
     category: "acquisitions",
     docType: "Photos",
     config: {
-      fields: [
-        { key: "answer", type: "yesno", label: "Photos scheduled?" },
-        { key: "datetime", type: "datetime", label: "Date and time", show: { answer: "yes" }, require: { answer: "yes" } },
-        { key: "asked", type: "yesno", label: "Did you ask?", show: { answer: "no" }, require: { answer: "no" } },
-      ],
+      fields: [],
     },
   },
   {

@@ -198,30 +198,60 @@ label { display: grid; gap: 0.35rem; font-size: 0.92rem; }
 }
 .notes-read { display: grid; gap: 0.3rem; }
 .notes-read p { margin: 0; white-space: pre-wrap; }
-.photo-booked { display: flex; flex-wrap: wrap; gap: 0.55rem; align-items: center; margin: 0.75rem 0 0.2rem; }
-.photo-badge {
+.photo-pick {
   display: inline-flex;
   align-items: center;
-  border-radius: 999px;
-  padding: 0.28rem 0.7rem;
-  border: 1px solid color-mix(in oklab, var(--success) 45%, var(--border));
-  background: color-mix(in oklab, var(--success) 12%, transparent);
-  color: var(--success);
-  font-size: 0.88rem;
+  justify-content: center;
+  margin-top: 0.35rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--dept-acq);
+  color: oklch(15% .02 265);
+  padding: 0.75rem 1.05rem;
   font-weight: 650;
 }
+.photo-booked { display: flex; flex-wrap: wrap; gap: 0.55rem; align-items: center; margin: 0.35rem 0 0.2rem; }
+.photo-when { font-weight: 650; }
 .photo-invite { color: var(--muted-foreground); font-size: 0.82rem; }
-.photo-picker { display: grid; gap: 0.45rem; margin-top: 0.75rem; }
-.photo-days {
-  display: flex;
-  gap: 0.45rem;
-  overflow-x: auto;
-  padding-bottom: 0.2rem;
-  -webkit-overflow-scrolling: touch;
+.photo-clear { font-size: 0.82rem; }
+.photo-calendar {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.45rem;
+  padding: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--elevated);
 }
-.photo-days .pill { flex: 0 0 auto; }
+.photo-cal-head { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
+.photo-cal-nav { min-width: 2.2rem; padding: 0.3rem 0.55rem; }
+.photo-cal-nav[disabled] { opacity: 0.35; cursor: not-allowed; }
+.photo-cal-week, .photo-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.28rem; }
+.photo-cal-week span { text-align: center; color: var(--muted-foreground); font-size: 0.72rem; font-weight: 650; }
+.photo-cal-empty { min-height: 2.15rem; }
+.photo-cal-day {
+  min-height: 2.15rem;
+  border-radius: 0.55rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.photo-cal-day.open {
+  color: var(--foreground);
+  border-color: color-mix(in oklab, var(--dept-acq) 45%, var(--border));
+  background: color-mix(in oklab, var(--dept-acq) 12%, transparent);
+}
+.photo-cal-day.active { border-color: var(--dept-acq); color: var(--dept-acq); }
+.photo-cal-day[disabled] { opacity: 0.38; cursor: not-allowed; }
 .photo-times { display: flex; flex-wrap: wrap; gap: 0.45rem; }
-.photo-refresh { justify-self: start; margin-top: 0.15rem; }
+.photo-chip {
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--dept-acq) 45%, var(--border));
+  background: color-mix(in oklab, var(--dept-acq) 12%, transparent);
+  color: var(--dept-acq);
+  padding: 0.38rem 0.75rem;
+  font-weight: 650;
+}
 .saved-link { display: flex; gap: 0.75rem; align-items: center; margin: 0.7rem 0 0; }
 .saved-link a { color: var(--dept-acq); font-weight: 650; }
 .upload-alt { margin-top: 0.75rem; }
