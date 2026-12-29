@@ -181,17 +181,31 @@ export function clearAccountSession(res) {
   res.setHeader("Set-Cookie", `${COOKIE}=; ${cookieFlags()}; Max-Age=0`);
 }
 
-export async function requireIntakeKey(req) {
-  const expected = process.env.INTAKE_API_KEY?.trim() || "";
-  if (!expected) throw httpError(503, "Contract intake is not configured.");
+function givenIntakeKey(req) {
   const header = String(req.headers["x-intake-key"] || "");
   const authorization = String(req.headers.authorization || "");
   const bearer = authorization.toLowerCase().startsWith("bearer ") ? authorization.slice(7).trim() : "";
-  const given = header || bearer;
+  return header || bearer;
+}
+
+export async function requireIntakeKey(req) {
+  const expected = process.env.INTAKE_API_KEY?.trim() || "";
+  if (!expected) throw httpError(503, "Contract intake is not configured.");
+  const given = givenIntakeKey(req);
   if (!await allowRate(`intake-ip:${clientKey(req)}`, 20) || !await allowRate(`intake-key:${createHash("sha256").update(given).digest("hex")}`, 20)) {
     throw httpError(429, "Too many contract uploads. Wait a few minutes.");
   }
   if (!given || !sameSecret(given, expected)) throw httpError(401, "Contract intake was not accepted.");
+}
+
+export async function requireIntegrationKey(req) {
+  const expected = process.env.INTAKE_API_KEY?.trim() || "";
+  if (!expected) throw httpError(503, "Contract intake is not configured.");
+  const given = givenIntakeKey(req);
+  if (!await allowRate(`integration-ip:${clientKey(req)}`, 40) || !await allowRate(`integration-key:${createHash("sha256").update(given).digest("hex")}`, 40)) {
+    throw httpError(429, "Too many integration requests. Wait a few minutes.");
+  }
+  if (!given || !sameSecret(given, expected)) throw httpError(401, "Integration request was not accepted.");
 }
 
 export async function requireFileBudget(req) {
@@ -460,6 +474,7 @@ export function isPublicAuthPath(routePath) {
   ) {
     return true;
   }
+  if (/^\/api\/integrations\/deals\/\d+\/(contract|resimpli-sync)$/.test(routePath)) return true;
   if (/^\/api\/open-house\/cancel\/[a-z0-9._~-]+$/.test(routePath)) return true;
   if (/^\/api\/auth\/setup-link\/[a-z0-9._~-]+$/.test(routePath)) return true;
   return /^\/api\/(task|checklist)\/[^/]+\/(login|setup)$/.test(routePath);

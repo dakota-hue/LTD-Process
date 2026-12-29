@@ -253,6 +253,7 @@ const sent = await fetch(`${base}/api/deals/${createdBody.id}/sent`, { method: "
 const sentBody = await sent.json();
 assert(sent.ok && sentBody.sent && sentBody.sentAt, "mark sent to TC stays in the app");
 assert(sentBody.emailStatus?.sent === false && /Resend API key/.test(sentBody.emailStatus.reason || ""), "push to TC reports that the handoff email is not configured");
+assert(!sentBody.resimpliSyncStatus, "missing REsimpli webhook config does not fail Push to TC");
 const { formatHandoffEmail } = await import("./handoff-email.js");
 const photosOnlyMail = formatHandoffEmail(photosOnlySaved);
 assert(photosOnlyMail.text.includes("Photos: Provided via Photos link") && photosOnlyMail.text.includes("Photos link: https://photos.example.com/link-only"), "the TC handoff email shows Photos provided via the Photos link when no date was booked");
@@ -1020,6 +1021,7 @@ assert(!appSource.includes("Photos Scheduled?") && appSource.includes('if (step.
 assert(appSource.includes("deals.map((deal) => dealCard(deal))"), "the acquisitions board renders each deal card with its address header");
 assert(appSource.includes("Schedule open house") && appSource.includes("/api/open-house-availability?days=30&dealId=") && !appSource.includes("calendly.com"), "open house opens Kane's in-app calendar");
 assert(appSource.includes("Cancel Open House") && appSource.includes("data-house-cancel") && appSource.includes("/open-house/cancel"), "Sent to TC Docs offers Cancel Open House after a booking");
+assert(appSource.includes("Open in REsimpli") && appSource.includes("Syncing to REsimpli...") && appSource.includes("Sync to REsimpli"), "Sent to TC Docs shows REsimpli sync states and a manual sync button");
 assert(!appSource.includes("house-frame") && !appSource.includes("calendly.event_scheduled"), "the Calendly embed is removed");
 assert(appSource.includes("Asked seller, not scheduled yet") && appSource.includes("Invite sent to Kane"), "open house keeps the asked-seller fallback and Kane invite status");
 assert(appSource.includes("Holiday:") && appSource.includes("legend-holiday") && appSource.includes("house-cal-day"), "the open house calendar highlights holidays");
@@ -1678,6 +1680,168 @@ assert(managerSecond.ok && managerSecondBody.alreadyCanceled === true, "a second
 globalThis.fetch = calendarFetch;
 delete process.env.NATHAN_CALENDAR_BRIDGE_URL;
 delete process.env.NATHAN_CALENDAR_BRIDGE_SECRET;
+
+const missingContract = await nativeFetch(`${base}/api/integrations/deals/${importedBody.deal.id}/contract`);
+assert(missingContract.status === 401, "the contract integration endpoint requires the intake key");
+const badContractKey = await nativeFetch(`${base}/api/integrations/deals/${importedBody.deal.id}/contract`, {
+  headers: { "x-intake-key": "wrong-key" },
+});
+assert(badContractKey.status === 401, "a wrong intake key cannot download the stored contract");
+const contractGet = await nativeFetch(`${base}/api/integrations/deals/${importedBody.deal.id}/contract`, {
+  headers: { Authorization: `Bearer ${process.env.INTAKE_API_KEY}` },
+});
+const contractBytes = Buffer.from(await contractGet.arrayBuffer());
+assert(contractGet.ok && String(contractGet.headers.get("content-type") || "").includes("application/pdf") && /filename="88 Contract Ave Signed Contract.pdf"/.test(String(contractGet.headers.get("content-disposition") || "")) && contractBytes.subarray(0, 4).toString() === "%PDF", "the contract endpoint returns the stored signed PDF with intake bearer auth");
+const noContract = await nativeFetch(`${base}/api/integrations/deals/${dakotaBody.deal.id}/contract`, {
+  headers: { "x-intake-key": process.env.INTAKE_API_KEY },
+});
+assert(noContract.status === 404, "the contract endpoint returns 404 when no signed contract is stored");
+
+const webhookCalls = [];
+let webhookMode = "ok";
+process.env.RESIMPLI_SYNC_WEBHOOK_URL = "https://resimpli-sync.test/webhook";
+process.env.RESIMPLI_SYNC_WEBHOOK_SECRET = "resimpli-test-secret";
+process.env.RESIMPLI_SYNC_RETRY_MS = "20";
+const resimpliFetch = globalThis.fetch;
+globalThis.fetch = async (url, options = {}) => {
+  const target = String(url);
+  if (target.startsWith("https://resimpli-sync.test/webhook")) {
+    const headers = new Headers(options.headers || {});
+    const rawBody = String(options.body || "");
+    webhookCalls.push({
+      url: target,
+      method: options.method || "GET",
+      authorization: headers.get("authorization") || "",
+      signature: headers.get("x-ltd-signature") || "",
+      contentType: headers.get("content-type") || "",
+      rawBody,
+      body: JSON.parse(rawBody || "{}"),
+    });
+    if (webhookMode === "fail-once" && webhookCalls.filter((call) => call.body.dealId === webhookCalls.at(-1).body.dealId).length === 1) {
+      return new Response("unavailable", { status: 503, headers: { "content-type": "text/plain" } });
+    }
+    if (webhookMode === "fail") {
+      return new Response("unavailable", { status: 503, headers: { "content-type": "text/plain" } });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  return resimpliFetch(url, options);
+};
+
+async function waitFor(predicate, timeoutMs = 1500) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return false;
+}
+
+async function readyResimpliDeal(street, extras = {}) {
+  const created = await fetch(`${base}/api/intake/signed-contract`, {
+    method: "POST",
+    headers: intakeHeaders,
+    body: JSON.stringify({
+      property_address: street,
+      acquisitions_rep: "Andrew",
+      seller_name: extras.sellerName || "REsimpli Seller",
+      seller_email: extras.sellerEmail || "seller@example.com",
+      docusign_envelope_id: extras.envelope || `ENV-${street}`,
+      signed_contract_pdf_base64: extras.pdf === false ? undefined : Buffer.from(contract).toString("base64"),
+      signed_contract_filename: extras.filename || "resimpli-contract.pdf",
+    }),
+  });
+  const body = await created.json();
+  await fetch(`${base}/api/deals/${body.deal.id}/links`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      arvSheetUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(street)}-arv`,
+      photosUrl: "https://photos.example.com/resimpli",
+    }),
+  });
+  await fetch(`${base}/api/deals/${body.deal.id}/tasks/${body.deal.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ asked: "yes" }),
+  });
+  return body.deal;
+}
+
+const pendingDeal = await readyResimpliDeal("31 REsimpli Sync Ave", { envelope: "ENV-RESIMPLI-PENDING" });
+webhookMode = "ok";
+const pendingPush = await fetch(`${base}/api/deals/${pendingDeal.id}/sent`, { method: "POST" });
+const pendingPushBody = await pendingPush.json();
+assert(pendingPush.ok && pendingPushBody.sent && pendingPushBody.resimpliSyncStatus === "pending", "Push to TC marks REsimpli sync pending");
+assert(await waitFor(() => webhookCalls.some((call) => call.body.dealId === String(pendingDeal.id))), "Push to TC posts the REsimpli webhook");
+const pendingCall = webhookCalls.find((call) => call.body.dealId === String(pendingDeal.id));
+assert(pendingCall.method === "POST" && pendingCall.contentType.includes("application/json") && !pendingCall.authorization, "the REsimpli webhook uses JSON and does not send bearer auth");
+assert(pendingCall.rawBody === JSON.stringify(pendingCall.body) && pendingCall.rawBody.includes(`"dealId":"${pendingDeal.id}"`), "the REsimpli webhook sends the exact serialized JSON body");
+{
+  const { createHmac } = await import("node:crypto");
+  const match = /^t=(\d+),v1=([0-9a-f]+)$/.exec(pendingCall.signature);
+  const expected = match ? createHmac("sha256", process.env.RESIMPLI_SYNC_WEBHOOK_SECRET).update(`${match[1]}.${pendingCall.rawBody}`).digest("hex") : "";
+  assert(!!match && match[2] === expected, "the REsimpli webhook signs the timestamp and exact body");
+}
+assert(pendingCall.body.event === "deal_pushed_to_tc" && pendingCall.body.address === "31 REsimpli Sync Ave" && pendingCall.body.sellerName === "REsimpli Seller" && pendingCall.body.sellerEmail === "seller@example.com", "the REsimpli webhook payload includes deal and seller fields");
+assert(pendingCall.body.contractDownloadUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${pendingDeal.id}/contract` && pendingCall.body.callbackUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${pendingDeal.id}/resimpli-sync`, "the REsimpli webhook uses the public app origin for contract and callback URLs");
+assert(pendingCall.body.contractFilename === "31 REsimpli Sync Ave Signed Contract.pdf" && pendingCall.body.photosLink === "https://photos.example.com/resimpli", "the REsimpli webhook includes the stored contract filename and photos link");
+assert(!pendingCall.rawBody.includes(process.env.RESIMPLI_SYNC_WEBHOOK_SECRET) && !pendingCall.signature.includes(process.env.RESIMPLI_SYNC_WEBHOOK_SECRET), "the webhook secret is not sent in the body or signature header");
+
+const retryDeal = await readyResimpliDeal("32 REsimpli Retry Ave", { envelope: "ENV-RESIMPLI-RETRY" });
+webhookMode = "fail-once";
+const retryBefore = webhookCalls.length;
+const retryPush = await fetch(`${base}/api/deals/${retryDeal.id}/sent`, { method: "POST" });
+const retryPushBody = await retryPush.json();
+assert(retryPush.ok && retryPushBody.sent, "a REsimpli webhook 5xx does not fail Push to TC");
+assert(await waitFor(() => webhookCalls.filter((call) => call.body.dealId === String(retryDeal.id)).length >= 2, 2000), "a REsimpli webhook 5xx retries once");
+assert(webhookCalls.length === retryBefore + 2, "the REsimpli webhook retries only once after a 5xx");
+const retryView = await fetch(`${base}/api/deals/${retryDeal.id}`).then((res) => res.json());
+assert(retryView.resimpliSyncStatus === "pending", "a successful retry leaves REsimpli sync pending for the callback");
+
+const syncedCallback = await nativeFetch(`${base}/api/integrations/deals/${pendingDeal.id}/resimpli-sync`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "x-intake-key": process.env.INTAKE_API_KEY },
+  body: JSON.stringify({ resimpliLeadId: "lead-31", resimpliUrl: "https://app.resimpli.com/leads/lead-31", status: "synced" }),
+});
+const syncedCallbackBody = await syncedCallback.json();
+assert(syncedCallback.ok && syncedCallbackBody.resimpliSyncStatus === "synced" && syncedCallbackBody.resimpliUrl === "https://app.resimpli.com/leads/lead-31" && syncedCallbackBody.resimpliLeadId === "lead-31", "the REsimpli callback marks a deal synced");
+const badStatus = await nativeFetch(`${base}/api/integrations/deals/${pendingDeal.id}/resimpli-sync`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.INTAKE_API_KEY}` },
+  body: JSON.stringify({ status: "pending" }),
+});
+assert(badStatus.status === 400, "the REsimpli callback rejects an invalid status");
+const badUrl = await nativeFetch(`${base}/api/integrations/deals/${pendingDeal.id}/resimpli-sync`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "x-intake-key": process.env.INTAKE_API_KEY },
+  body: JSON.stringify({ status: "synced", resimpliUrl: "javascript:alert(1)" }),
+});
+assert(badUrl.status === 400, "the REsimpli callback only allows http or https links");
+const failedCallback = await nativeFetch(`${base}/api/integrations/deals/${retryDeal.id}/resimpli-sync`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.INTAKE_API_KEY}` },
+  body: JSON.stringify({ status: "failed", error: "Lead could not be created" }),
+});
+const failedCallbackBody = await failedCallback.json();
+assert(failedCallback.ok && failedCallbackBody.resimpliSyncStatus === "failed" && failedCallbackBody.resimpliSyncError === "Lead could not be created", "the REsimpli callback marks a deal failed");
+const signedOutCallback = await nativeFetch(`${base}/api/integrations/deals/${retryDeal.id}/resimpli-sync`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ status: "synced" }),
+});
+assert(signedOutCallback.status === 401, "the REsimpli callback requires the intake key");
+
+webhookMode = "ok";
+const manualSync = await fetch(`${base}/api/deals/${retryDeal.id}/resimpli-sync`, { method: "POST" });
+const manualSyncBody = await manualSync.json();
+assert(manualSync.ok && manualSyncBody.resimpliSyncStatus === "pending", "Sync to REsimpli fires the same webhook for a pushed deal");
+assert(await waitFor(() => webhookCalls.filter((call) => call.body.dealId === String(retryDeal.id)).length >= 3), "manual Sync to REsimpli posts the webhook again");
+
+globalThis.fetch = resimpliFetch;
+delete process.env.RESIMPLI_SYNC_WEBHOOK_URL;
+delete process.env.RESIMPLI_SYNC_WEBHOOK_SECRET;
+delete process.env.RESIMPLI_SYNC_RETRY_MS;
 
 server.close();
 if (failed) {
