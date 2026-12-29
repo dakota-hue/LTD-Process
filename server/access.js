@@ -81,7 +81,7 @@ export async function addTeamAccount(actor, { name, email, password, role }) {
   const found = await one("SELECT id FROM users WHERE lower(email) = ?", [clean]);
   if (found) throw httpError(409, "That email already has an account.");
   const secret = hashPassword(requirePassword(password));
-  const accountRole = role === "manager" ? "manager" : "team";
+  const accountRole = role === "manager" || isDeskManagerEmail(clean) ? "manager" : "team";
   const display = String(name || "").trim() || clean;
   const { HBS, HBS_EMAIL } = await import("./fields.js");
   const emailRep = Object.entries(HBS_EMAIL).find(([, value]) => String(value).toLowerCase() === clean)?.[0] || "";

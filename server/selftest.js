@@ -69,6 +69,8 @@ const locked = await fetch(`${base}/api/deals`);
 assert(locked.status === 401, "the deal list requires an account");
 const guessed = await fetch(`${base}/api/files/1`);
 assert(guessed.status === 401, "an unauthenticated file download is rejected");
+const signedOutLogout = await fetch(`${base}/api/auth/logout`, { method: "POST" });
+assert(signedOutLogout.ok, "sign out still succeeds when the session is already gone");
 
 const status = await fetch(`${base}/api/auth/setup-status`).then((res) => res.json());
 assert(status.needsSetup === false, "the public desk does not advertise first-time setup");
@@ -162,6 +164,10 @@ const { many: listedMany, one: listedOne, run: listedRun } = await import("./db.
 const savedReps = await listedMany("SELECT name, email FROM reps");
 assert(savedReps.some((row) => row.name === "Dakota" && row.email === "dakota@selltoltd.com"), "startup persists Dakota on the rep list");
 assert(savedReps.some((row) => row.name === "Kane" && row.email === "kane@selltoltd.com"), "startup persists Kane on the rep list");
+const kaneStartup = await listedOne("SELECT role, email, password_hash FROM users WHERE lower(email) = ?", ["kane@selltoltd.com"]);
+assert(kaneStartup?.role === "manager" && kaneStartup?.email === "kane@selltoltd.com" && !kaneStartup?.password_hash, "startup persists Kane as a manager without creating a password");
+const rocelieStartup = await listedOne("SELECT role, email, password_hash FROM users WHERE lower(email) = ?", ["rocelie@selltoltd.com"]);
+assert(rocelieStartup?.role === "manager" && !rocelieStartup?.password_hash, "startup still persists Rocelie as a manager without creating a password");
 await listedMany(
   "INSERT INTO reps (name, email) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET email = excluded.email RETURNING name",
   ["Ryan", "ryan@selltoltd.com"],
@@ -847,12 +853,15 @@ const andrewAccount = await fetch(`${base}/api/accounts`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ name: "Andrew", email: "andrew@selltoltd.com", password: "andrew-password", role: "team" }),
 });
-const kaneAccount = await fetch(`${base}/api/accounts`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ name: "Kane", email: "kane@selltoltd.com", password: "kane-password-1", role: "team" }),
-});
-assert(andrewAccount.status === 201 && kaneAccount.status === 201, "a manager can add rep accounts");
+assert(andrewAccount.status === 201, "a manager can add rep accounts");
+const { hashPassword } = await import("./access.js");
+const kaneSecret = hashPassword("kane-password-1");
+await listedRun(
+  "UPDATE users SET password_hash = ?, password_salt = ? WHERE lower(email) = ?",
+  [kaneSecret.hash, kaneSecret.salt, "kane@selltoltd.com"],
+);
+const kaneAccount = await listedOne("SELECT role, password_hash FROM users WHERE lower(email) = ?", ["kane@selltoltd.com"]);
+assert(kaneAccount?.role === "manager" && kaneAccount?.password_hash, "Kane keeps manager access after a password is set");
 const dakotaAccount = await fetch(`${base}/api/accounts`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -914,12 +923,25 @@ const kaneCookie = await loginCookie("kane@selltoltd.com", "kane-password-1");
 const andrewBoard = await asUser(andrewCookie, "/api/deals").then((res) => res.json());
 assert(andrewBoard.deals.every((deal) => deal.rep === "Andrew") && andrewBoard.deals.some((deal) => deal.id === createdBody.id), "a rep sees only deals assigned to them");
 assert(!andrewBoard.deals.some((deal) => deal.id === kaneDealBody.id), "a rep list hides another rep's deal");
+const kaneMe = await asUser(kaneCookie, "/api/me").then((res) => res.json());
+assert(kaneMe.role === "manager" && kaneMe.email === "kane@selltoltd.com", "Kane signs in with manager-level access");
 const kaneBoard = await asUser(kaneCookie, "/api/deals").then((res) => res.json());
-assert(kaneBoard.deals.length === 1 && kaneBoard.deals[0].id === kaneDealBody.id, "another rep sees only their own deal");
+assert(kaneBoard.deals.some((deal) => deal.id === createdBody.id) && kaneBoard.deals.some((deal) => deal.id === kaneDealBody.id), "Kane can see every deal as a manager");
+assert(["Dakota", "Kane"].every((name) => kaneBoard.reps.includes(name)), "Kane still appears on the reps roster");
 const andrewOwn = await asUser(andrewCookie, `/api/deals/${createdBody.id}`);
 assert(andrewOwn.ok, "a rep can open their own deal");
 const andrewOther = await asUser(andrewCookie, `/api/deals/${kaneDealBody.id}`);
 assert(andrewOther.status === 403, "a rep cannot open another rep's deal");
+const andrewAccounts = await asUser(andrewCookie, "/api/accounts");
+assert(andrewAccounts.status === 403, "a rep cannot view team accounts");
+const andrewAddAccount = await asUser(andrewCookie, "/api/accounts", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name: "Nope", email: "nope@example.com", password: "nope-password", role: "team" }),
+});
+assert(andrewAddAccount.status === 403, "a rep cannot add a team account");
+const managerAccounts = await fetch(`${base}/api/accounts`).then((res) => res.json());
+assert(Array.isArray(managerAccounts.accounts) && managerAccounts.accounts.some((row) => row.email === "andrew@selltoltd.com"), "a manager can list team accounts");
 const kaneContract = buildPdf(["Signed contract", "77 Kane Ave"]);
 const kaneIntake = await fetch(`${base}/api/intake/signed-contract`, {
   method: "POST",
@@ -1219,6 +1241,7 @@ assert(!appSource.includes('error.status === 401 && state.route?.name !== "share
 assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resend"), "the desk has no Resend TC Email button");
 assert(appSource.includes("handoff email sent to ${status.to}") && !appSource.includes("dakota@selltoltd.com") && !appSource.includes("sent to Dakota"), "Push to TC confirmation uses the actual handoff recipient");
 assert(!appSource.includes("Create manager account") && !appSource.includes("setupCode"), "the desk shows only the normal sign-in page");
+assert(appSource.includes("const formEl = event.currentTarget") && appSource.includes("if (formEl.isConnected) formEl.reset()") && !appSource.includes("event.currentTarget.reset()"), "Team Accounts resets the captured form after the save finishes");
 assert(!appSource.includes("Create your LTD Process login") && !appSource.includes("/setup`,") && appSource.includes("First time here? Set up password") && appSource.includes("Send setup link") && appSource.includes("Forgot Password"), "the desk offers emailed first-time setup and password reset");
 assert(appSource.includes("This deal link cannot create a password") && appSource.includes("Set up password to open this checklist"), "a first-time deal link asks for an emailed setup link");
 assert(!/publish review|security review|checklist-link password/i.test(appSource), "UI copy does not mention a review");
@@ -1874,10 +1897,17 @@ const alreadyHtml = await alreadyPage.text();
 assert(alreadyPage.ok && alreadyHtml.includes("Already canceled"), "the cancel page shows already canceled after the open house is removed");
 
 const inAppCancelDeal = await readyOpenHouseDeal("25 In App Cancel Ave", "evt-house-in-app-cancel");
+const foreignCancelDeal = await readyOpenHouseDeal("25b Foreign Cancel Ave", "evt-house-foreign-cancel");
+await listedRun(
+  "UPDATE deals SET hbs_name = 'Kane', acquisitions_rep_email = 'kane@selltoltd.com', acq_user_id = ? WHERE id = ?",
+  [kaneMe.id, foreignCancelDeal.id],
+);
 const signedOutCancel = await nativeFetch(`${base}/api/deals/${inAppCancelDeal.id}/open-house/cancel`, { method: "POST" });
 assert(signedOutCancel.status === 401, "in-app open house cancel requires auth");
-const kaneCancelOther = await asUser(kaneCookie, `/api/deals/${inAppCancelDeal.id}/open-house/cancel`, { method: "POST" });
-assert(kaneCancelOther.status === 403, "a rep cannot cancel another rep's open house");
+const andrewCancelOther = await asUser(andrewCookie, `/api/deals/${foreignCancelDeal.id}/open-house/cancel`, { method: "POST" });
+assert(andrewCancelOther.status === 403, "a rep cannot cancel another rep's open house");
+const kaneCancelOther = await asUser(kaneCookie, `/api/deals/${foreignCancelDeal.id}/open-house/cancel`, { method: "POST" });
+assert(kaneCancelOther.ok, "Kane can cancel a pushed open house as a manager");
 const cancelBeforeInApp = houseCancelCalls.length;
 const andrewCancelOwn = await asUser(andrewCookie, `/api/deals/${inAppCancelDeal.id}/open-house/cancel`, { method: "POST" });
 const andrewCancelOwnBody = await andrewCancelOwn.json();
@@ -2252,7 +2282,7 @@ const kaneOwnMove = await asUser(kaneCookie, `/api/deals/${kaneCategoryDeal.id}/
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ tcCategory: "FROR" }),
 });
-assert(kaneOwnMove.ok && (await kaneOwnMove.json()).tcCategory === "FROR", "a rep can move their own deal into a closed category");
+assert(kaneOwnMove.ok && (await kaneOwnMove.json()).tcCategory === "FROR", "Kane can move a pushed deal as a manager");
 
 const { isLiveTestDealStreet, removeLiveTestDeals } = await import("./seed.js");
 assert(isLiveTestDealStreet("2210 Inwood Dr"), "2210 Inwood Dr is a removable test deal");
@@ -2279,6 +2309,8 @@ assert(["Dakota", "Kane"].every((name) => afterSeedBoard.reps.includes(name)), "
 assert(!["Devin", "Nadine", "Ryan", "AE", "DA", "AE & DA"].some((name) => afterSeedBoard.reps.includes(name)), "startup keeps retired reps off the list");
 const dakotaAfterSeed = await listedOne("SELECT role, email FROM users WHERE lower(email) = ?", ["dakota@selltoltd.com"]);
 assert(dakotaAfterSeed?.role === "manager" && dakotaAfterSeed?.email === "dakota@selltoltd.com", "startup leaves Dakota as a manager");
+const kaneAfterSeed = await listedOne("SELECT role, email, password_hash FROM users WHERE lower(email) = ?", ["kane@selltoltd.com"]);
+assert(kaneAfterSeed?.role === "manager" && kaneAfterSeed?.password_hash, "startup leaves an existing Kane manager account in place");
 const survivingLogin = await nativeFetch(`${base}/api/checklist/${survivingMainBody.repToken}/login`);
 assert(survivingLogin.ok, "a newly imported 123 main checklist token still resolves after startup");
 

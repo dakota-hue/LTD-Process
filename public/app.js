@@ -590,7 +590,8 @@ function renderBoard() {
   `);
   document.getElementById("account-add")?.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const formEl = event.currentTarget;
+    const form = new FormData(formEl);
     try {
       await api("/api/accounts", {
         method: "POST",
@@ -598,7 +599,7 @@ function renderBoard() {
         body: JSON.stringify({ name: form.get("name"), email: form.get("email"), password: form.get("password"), role: "team" }),
       });
       toast("Account added");
-      event.currentTarget.reset();
+      if (formEl.isConnected) formEl.reset();
     } catch (error) {
       toast(error.message);
     }
