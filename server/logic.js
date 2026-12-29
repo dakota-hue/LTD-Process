@@ -27,6 +27,16 @@ import {
   parsePhotoSlot,
   sameSlot,
 } from "./nathan-calendar.js";
+import {
+  CALENDAR_UNAVAILABLE as OPEN_HOUSE_CALENDAR_UNAVAILABLE,
+  DAY_FULL,
+  SLOT_UNAVAILABLE as OPEN_HOUSE_SLOT_UNAVAILABLE,
+  bookOpenHouseSlot,
+  cancelOpenHouseSlot,
+  etDateFromIso,
+  formatOpenHouseBadge,
+  parseOpenHouseSlot,
+} from "./kane-calendar.js";
 
 export function nowIso() {
   return new Date().toISOString();
@@ -1084,6 +1094,125 @@ function slotUnavailableError(message = SLOT_UNAVAILABLE) {
   });
 }
 
+function openHouseCalendarUnavailableError() {
+  return httpError(503, OPEN_HOUSE_CALENDAR_UNAVAILABLE, {
+    payload: { ok: false, error: "calendar_unavailable", message: OPEN_HOUSE_CALENDAR_UNAVAILABLE },
+  });
+}
+
+function openHouseConflictError(error, message) {
+  return httpError(409, message, {
+    payload: { error, message },
+  });
+}
+
+export async function openHouseDbBookedPerDay(excludeDealId = 0) {
+  const rows = await many(
+    "SELECT id, open_house_slot_start_iso FROM deals WHERE open_house_slot_start_iso IS NOT NULL AND open_house_slot_start_iso <> ''",
+  );
+  const counts = {};
+  for (const row of rows) {
+    if (excludeDealId && Number(row.id) === Number(excludeDealId)) continue;
+    const date = etDateFromIso(row.open_house_slot_start_iso);
+    if (!date) continue;
+    counts[date] = (counts[date] || 0) + 1;
+  }
+  return counts;
+}
+
+async function clearOpenHouseSchedule(deal, gateState) {
+  if (deal.open_house_calendar_event_id) {
+    await cancelOpenHouseSlot(deal.open_house_calendar_event_id);
+  }
+  await run(
+    "UPDATE deals SET open_house_calendar_event_id = NULL, open_house_slot_start_iso = NULL, updated_at = ? WHERE id = ?",
+    [nowIso(), deal.id],
+  );
+  gateState.openHouseSlotStartIso = "";
+  gateState.datetime = "";
+  gateState.calendly = "";
+  if (gateState.answer === "yes" || gateState.answer === "clear") gateState.answer = "";
+  delete gateState.clear;
+  return gateState;
+}
+
+async function applyOpenHouseSchedule(deal, previous, gateState, incoming = {}) {
+  const markingUnavailable = incoming.sellerUnavailable === "yes" || incoming.sellerUnavailable === true;
+  if (markingUnavailable) {
+    const cleared = await clearOpenHouseSchedule(deal, gateState);
+    cleared.sellerUnavailable = "yes";
+    cleared.asked = "";
+    return cleared;
+  }
+  const clearing = gateState.clear === true || incoming.clear === true;
+  if (clearing) {
+    const cleared = await clearOpenHouseSchedule(deal, gateState);
+    cleared.sellerUnavailable = "";
+    cleared.asked = "";
+    return cleared;
+  }
+  if (incoming.asked === "yes" || incoming.asked === "no") {
+    gateState.asked = incoming.asked;
+    gateState.sellerUnavailable = "";
+    return gateState;
+  }
+  const startIso = parseOpenHouseSlot(
+    incoming.openHouseSlotStartIso
+    || incoming.open_house_slot_start_iso
+    || gateState.openHouseSlotStartIso
+    || (String(incoming.datetime || "").trim() ? incoming.datetime : ""),
+  );
+  if (!startIso) return gateState;
+  const bookedIso = deal.open_house_slot_start_iso || previous.openHouseSlotStartIso || previous.open_house_slot_start_iso || "";
+  if (deal.open_house_calendar_event_id && sameSlot(bookedIso, startIso)) {
+    gateState.datetime = formatLocalDatetime(startIso);
+    gateState.openHouseSlotStartIso = startIso;
+    gateState.sellerUnavailable = "";
+    gateState.asked = "";
+    gateState.answer = "yes";
+    return gateState;
+  }
+  const endIso = new Date(Date.parse(startIso) + 60 * 60 * 1000).toISOString();
+  const booked = await bookOpenHouseSlot({
+    startIso,
+    endIso,
+    address: deal.street || "",
+    repName: deal.hbs_name || "",
+    repEmail: deal.acquisitions_rep_email || "",
+    notes: deal.additional_notes || "",
+    existingEventId: deal.open_house_calendar_event_id || "",
+  });
+  if (!booked.ok && booked.error === "slot_unavailable") {
+    throw openHouseConflictError("slot_unavailable", booked.message || OPEN_HOUSE_SLOT_UNAVAILABLE);
+  }
+  if (!booked.ok && booked.error === "day_full") {
+    throw openHouseConflictError("day_full", booked.message || DAY_FULL);
+  }
+  if (!booked.ok && booked.error === "calendar_unavailable") {
+    if (!deal.open_house_calendar_event_id && String(incoming.datetime || "").trim() && !incoming.openHouseSlotStartIso) {
+      gateState.datetime = formatLocalDatetime(startIso) || String(incoming.datetime).trim();
+      gateState.answer = "yes";
+      gateState.asked = "";
+      gateState.sellerUnavailable = "";
+      return gateState;
+    }
+    throw openHouseCalendarUnavailableError();
+  }
+  if (!booked.ok || !booked.eventId) throw openHouseCalendarUnavailableError();
+  const savedStart = parseOpenHouseSlot(booked.start) || startIso;
+  await run(
+    "UPDATE deals SET open_house_calendar_event_id = ?, open_house_slot_start_iso = ?, updated_at = ? WHERE id = ?",
+    [String(booked.eventId), savedStart, nowIso(), deal.id],
+  );
+  gateState.datetime = formatLocalDatetime(savedStart);
+  gateState.openHouseSlotStartIso = savedStart;
+  gateState.answer = "yes";
+  gateState.asked = "";
+  gateState.sellerUnavailable = "";
+  gateState.calendly = "";
+  return gateState;
+}
+
 async function clearPhotoSchedule(deal, gateState) {
   if (deal.photo_calendar_event_id) {
     await cancelNathanSlot(deal.photo_calendar_event_id);
@@ -1169,27 +1298,8 @@ export async function submitTask(dealId, taskId, actor, values, uploads) {
     deal = await loadDeal(dealId);
   }
   if (task.template_key === "acq.openhouse") {
-    if (values.sellerUnavailable === "yes" || values.sellerUnavailable === true) {
-      gateState.sellerUnavailable = "yes";
-      gateState.answer = "";
-      gateState.datetime = "";
-      gateState.asked = "";
-      gateState.calendly = "";
-    } else if (gateState.clear === true) {
-      gateState.answer = "";
-      gateState.datetime = "";
-      gateState.asked = "";
-      gateState.calendly = "";
-      gateState.sellerUnavailable = "";
-    } else if (String(values.datetime || "").trim()) {
-      gateState.datetime = values.datetime;
-      gateState.answer = "yes";
-      gateState.asked = "";
-      gateState.sellerUnavailable = "";
-    } else if (values.asked === "yes" || values.asked === "no") {
-      gateState.asked = values.asked;
-      gateState.sellerUnavailable = "";
-    }
+    gateState = await applyOpenHouseSchedule(deal, parseJson(task.gate_json, {}), gateState, values);
+    deal = await loadDeal(dealId);
     delete gateState.clear;
     if (String(gateState.datetime || "").trim()) gateState.answer = "yes";
   }
@@ -1429,6 +1539,7 @@ export async function acqView(dealId, scopeToken = "") {
         asked: values.asked || "",
         sellerUnavailable: values.sellerUnavailable || "",
         photoSlotStartIso: key === "acq.photos" ? (deal.photo_slot_start_iso || values.photoSlotStartIso || "") : "",
+        openHouseSlotStartIso: key === "acq.openhouse" ? (deal.open_house_slot_start_iso || values.openHouseSlotStartIso || "") : "",
       },
       file: file ? { id: file.public_id, name: file.display_name, url: fileUrl(file.public_id) } : null,
       url: key === "acq.arv" ? readHttpUrl(deal.arv_sheet_url) : key === "acq.photos" ? readHttpUrl(deal.photos_url) : "",
@@ -1465,6 +1576,9 @@ export async function acqView(dealId, scopeToken = "") {
     photoCalendarEventId: deal.photo_calendar_event_id || "",
     photoSlotStartIso: deal.photo_slot_start_iso || "",
     photoSlotLabel: formatPhotoBadge(deal.photo_slot_start_iso) || formatPhotoBadge(parsePhotoSlot(steps.find((step) => step.key === "acq.photos")?.values?.datetime)),
+    openHouseCalendarEventId: deal.open_house_calendar_event_id || "",
+    openHouseSlotStartIso: deal.open_house_slot_start_iso || "",
+    openHouseSlotLabel: formatOpenHouseBadge(deal.open_house_slot_start_iso) || formatOpenHouseBadge(parseOpenHouseSlot(steps.find((step) => step.key === "acq.openhouse")?.values?.datetime)),
     complete,
     total: steps.length || 3,
     ready: complete === 3 && !sent,

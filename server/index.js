@@ -45,6 +45,7 @@ import {
   setAcqRep,
   saveDealLinks,
   saveAdditionalNotes,
+  openHouseDbBookedPerDay,
   ensureTemplate,
   externalWritesEnabled,
   httpError,
@@ -68,6 +69,7 @@ import {
 import { seed } from "./seed.js";
 import { STAGES } from "./template.js";
 import { CALENDAR_UNAVAILABLE, nathanAvailability } from "./nathan-calendar.js";
+import { CALENDAR_UNAVAILABLE as OPEN_HOUSE_CALENDAR_UNAVAILABLE, openHouseAvailability } from "./kane-calendar.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const upload = multer({
@@ -231,6 +233,25 @@ export async function buildApp() {
     } catch {
       throw httpError(503, CALENDAR_UNAVAILABLE, {
         payload: { ok: false, error: "calendar_unavailable", message: CALENDAR_UNAVAILABLE },
+      });
+    }
+  }));
+
+  app.get("/api/open-house-availability", asyncRoute(async (req, res) => {
+    const dealId = Number(req.query.dealId);
+    if (!dealId) throw httpError(400, "Choose a deal to load Kane's schedule.");
+    await requireDealAccess(req.actor, dealId);
+    const deal = await one("SELECT open_house_calendar_event_id FROM deals WHERE id = ?", [dealId]);
+    const days = Math.min(30, Math.max(1, Number(req.query.days) || 30));
+    try {
+      res.json(await openHouseAvailability({
+        excludeEventId: deal?.open_house_calendar_event_id || "",
+        dbBookedPerDay: await openHouseDbBookedPerDay(dealId),
+        days,
+      }));
+    } catch {
+      throw httpError(503, OPEN_HOUSE_CALENDAR_UNAVAILABLE, {
+        payload: { ok: false, error: "calendar_unavailable", message: OPEN_HOUSE_CALENDAR_UNAVAILABLE },
       });
     }
   }));

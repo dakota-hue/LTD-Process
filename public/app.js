@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
-const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, photoPick: {}, photoLoading: new Set(), openHouse: null };
-const OPEN_HOUSE_CALENDLY = "https://calendly.com/ltdpropertygroupfortwayne/dispo-open-house-schedule";
+const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, arvStatus: null, photoPick: {}, photoLoading: new Set(), housePick: {}, houseLoading: new Set(), openHouse: null, arvCheck: {} };
+const ARV_AUTOSAVE_MS = 400;
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const money = (value) => (value === null || value === undefined || value === "" ? "" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(value)));
@@ -155,7 +155,7 @@ function shell(body, share = false, signedIn = true) {
     renderBoard();
   }));
   document.querySelectorAll("[data-photo-clear]").forEach((button) => button.addEventListener("click", () => clearPhotoDate(button)));
-  document.querySelectorAll("[data-house-open]").forEach((button) => button.addEventListener("click", () => openOpenHouseModal(button)));
+  document.querySelectorAll("[data-house-open]").forEach((button) => button.addEventListener("click", () => openOpenHouseCalendar(Number(button.dataset.houseOpen || button.dataset.deal), button.dataset.share === "1", button.dataset.step)));
   document.querySelectorAll("[data-house-close]").forEach((button) => button.addEventListener("click", closeOpenHouseModal));
   document.querySelectorAll("[data-house-when]").forEach((input) => input.addEventListener("change", () => saveOpenHouseTime(input)));
   document.querySelectorAll("[data-house-asked]").forEach((button) => button.addEventListener("click", () => markOpenHouseAsked(button)));
@@ -164,7 +164,26 @@ function shell(body, share = false, signedIn = true) {
   document.querySelector(".house-modal")?.addEventListener("click", (event) => {
     if (event.target.classList.contains("house-modal")) closeOpenHouseModal();
   });
-  listenForCalendly();
+  document.querySelectorAll("[data-house-day]").forEach((button) => {
+    const showHoliday = () => showHouseHoliday(button);
+    button.addEventListener("mouseenter", showHoliday);
+    button.addEventListener("focus", showHoliday);
+    button.addEventListener("click", () => {
+      showHoliday();
+      if (button.dataset.houseOpenDay !== "1") return;
+      const dealId = Number(button.dataset.deal);
+      state.housePick[dealId] = { ...(state.housePick[dealId] || {}), selectedDate: button.dataset.houseDay, holidayBanner: button.dataset.holidayName || "", open: true };
+      renderBoard();
+    });
+  });
+  document.querySelectorAll("[data-house-slot]").forEach((button) => button.addEventListener("click", () => pickOpenHouseSlot(button)));
+  document.querySelectorAll("[data-house-month]").forEach((button) => button.addEventListener("click", () => {
+    const dealId = Number(button.dataset.deal);
+    const current = housePickState(dealId);
+    const next = shiftMonth(current.monthYear, current.monthIndex, Number(button.dataset.houseMonth));
+    state.housePick[dealId] = { ...current, monthYear: next.year, monthIndex: next.month, open: true };
+    renderBoard();
+  }));
   document.querySelectorAll("[data-link]").forEach((input) => {
     input.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") return;
@@ -172,6 +191,12 @@ function shell(body, share = false, signedIn = true) {
       saveLinkField(input);
     });
     input.addEventListener("blur", () => saveLinkField(input));
+    if (input.dataset.link === "arv") {
+      input.addEventListener("paste", () => {
+        setTimeout(() => queueArvAutosave(input, true), 0);
+      });
+      input.addEventListener("input", () => queueArvAutosave(input, false));
+    }
   });
   document.querySelectorAll("[data-save-link]").forEach((button) => button.addEventListener("click", () => {
     const input = document.querySelector(`[data-link="${button.dataset.saveLink}"][data-deal="${button.dataset.deal}"]`);
@@ -339,6 +364,7 @@ function renderBoard() {
   if (focus) focus.scrollIntoView({ block: "center" });
   showRememberedToast();
   queuePhotoAvailability();
+  queueOpenHouseAvailability();
 }
 
 function stepCard(deal, step, index, share) {
@@ -350,7 +376,7 @@ function stepCard(deal, step, index, share) {
         <h2><span><i class="num">${index + 1}</i>ARV Sheet</span>${step.done ? `<span class="check">Complete</span>` : ""}</h2>
         <p class="sub">Paste the link to the filled-out ARV sheet.</p>
         ${linkField(deal, "arv", deal.arvSheetUrl || step.url, "Paste ARV sheet link (https://...)", "Open ARV Sheet", share)}
-        ${state.arvWarning?.dealId === deal.id ? `<p class="warn" id="arv-warning">${esc(state.arvWarning.message)}</p>` : ""}
+        ${arvStatusLine(deal)}
       </section>
     `;
   }
@@ -383,160 +409,260 @@ function openHouseUnavailable(step) {
   return step?.values?.sellerUnavailable === "yes";
 }
 
-function houseUnavailableButton(deal, step, share) {
-  return `<button class="ghost seller-unavailable" type="button" data-house-unavailable="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Seller not available for open house</button>`;
+function unavailableButtonAttrs(selected) {
+  return selected ? ` disabled aria-pressed="true"` : ` aria-pressed="false"`;
 }
 
-function openHouseBlock(deal, step, share) {
-  const editing = state.openHouse?.dealId === deal.id && state.openHouse?.editing;
-  if (openHouseScheduled(step) && !editing) {
-    return `
-      <div class="photo-booked">
-        <span class="photo-when">${esc(formatBookedLabel(step.values.datetime) || step.values.datetime)}</span>
-        <span class="photo-invite">Open house scheduled</span>
-        <button class="ghost" type="button" data-house-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" data-edit="1">Change</button>
-        <button class="linkish photo-clear" type="button" data-house-clear="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Clear</button>
-      </div>
-      ${houseUnavailableButton(deal, step, share)}
-    `;
-  }
-  if (openHouseUnavailable(step) && !editing && !state.openHouse?.needsTime) {
-    return `
-      <div class="photo-booked">
-        <span class="photo-when">Seller not available for open house</span>
-        <button class="ghost" type="button" data-house-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Schedule open house</button>
-      </div>
-      <div class="house-manual">
-        <label>Date and time<input data-house-when="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" type="datetime-local" value="" /></label>
-      </div>
-    `;
-  }
-  if (openHouseAsked(step) && !editing && !state.openHouse?.needsTime) {
-    return `
-      <div class="photo-booked">
-        <span class="photo-when">Asked seller, not scheduled yet</span>
-        <button class="ghost" type="button" data-house-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Schedule open house</button>
-        <button class="linkish photo-clear" type="button" data-house-clear="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Clear</button>
-      </div>
-      ${houseUnavailableButton(deal, step, share)}
-    `;
-  }
+function houseUnavailableButton(deal, step, share) {
+  const selected = openHouseUnavailable(step);
+  return `<button class="ghost seller-unavailable${selected ? " selected" : ""}" type="button" data-house-unavailable="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}"${unavailableButtonAttrs(selected)}>Seller not available for open house</button>`;
+}
+
+function houseActions(deal, step, share) {
   return `
     <div class="photo-actions">
       <button class="photo-pick" type="button" data-house-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Schedule open house</button>
       ${houseUnavailableButton(deal, step, share)}
     </div>
+  `;
+}
+
+function openHouseBlock(deal, step, share) {
+  const pick = housePickState(deal.id);
+  const warning = pick.warning ? `<p class="warn" id="house-slot-warning">${esc(pick.warning)}</p>` : "";
+  if (openHouseScheduled(step) || deal.openHouseSlotStartIso) {
+    const label = deal.openHouseSlotLabel || formatBookedLabel(step.values.datetime) || step.values.datetime;
+    return `
+      <div class="photo-booked">
+        <span class="photo-when">${esc(label)}</span>
+        ${deal.openHouseCalendarEventId ? `<span class="photo-invite">Invite sent to Kane</span>` : `<span class="photo-invite">Open house scheduled</span>`}
+        <button class="ghost" type="button" data-house-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" data-edit="1">Change</button>
+        <button class="linkish photo-clear" type="button" data-house-clear="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Clear</button>
+      </div>
+      ${houseActions(deal, step, share)}
+      ${warning}
+    `;
+  }
+  if (openHouseUnavailable(step)) {
+    return `
+      <div class="photo-booked">
+        <span class="photo-when">Seller not available for open house</span>
+      </div>
+      ${houseActions(deal, step, share)}
+      ${warning}
+    `;
+  }
+  if (openHouseAsked(step)) {
+    return `
+      <div class="photo-booked">
+        <span class="photo-when">Asked seller, not scheduled yet</span>
+        <button class="linkish photo-clear" type="button" data-house-clear="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Clear</button>
+      </div>
+      ${houseActions(deal, step, share)}
+      <div class="house-manual">
+        <button class="linkish" type="button" data-house-asked="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Asked seller, not scheduled yet</button>
+      </div>
+      ${warning}
+    `;
+  }
+  return `
+    ${houseActions(deal, step, share)}
     <div class="house-manual">
-      <label>Date and time<input data-house-when="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" type="datetime-local" value="${esc(step.values.datetime || "")}" /></label>
       <button class="linkish" type="button" data-house-asked="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Asked seller, not scheduled yet</button>
+    </div>
+    ${warning}
+  `;
+}
+
+function housePickState(dealId) {
+  return state.housePick[dealId] || {};
+}
+
+function houseWindow() {
+  const today = etToday();
+  return { start: today, end: addEtDays(today, 29), today };
+}
+
+function showHouseHoliday(button) {
+  const dealId = Number(button.dataset.deal);
+  const name = button.dataset.holidayName || "";
+  const current = housePickState(dealId);
+  const banner = name ? `Holiday: ${name}` : "";
+  if ((current.holidayBanner || "") === banner) return;
+  state.housePick[dealId] = { ...current, holidayBanner: banner, open: true };
+  const node = document.querySelector(`[data-house-holiday-banner="${dealId}"]`);
+  if (node) node.textContent = banner;
+}
+
+function houseCalendar(deal, step, share) {
+  const pick = housePickState(deal.id);
+  const days = pick.days || [];
+  const holidays = pick.holidays || {};
+  const byDate = new Map(days.map((item) => [item.date, item]));
+  const window = houseWindow();
+  const selected = pick.selectedDate || "";
+  const day = selected ? byDate.get(selected) : null;
+  const year = pick.monthYear || Number((selected || window.today).slice(0, 4));
+  const month = pick.monthIndex || Number((selected || window.today).slice(5, 7));
+  const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+  const lastDate = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const prev = shiftMonth(year, month, -1);
+  const next = shiftMonth(year, month, 1);
+  const prevKey = `${prev.year}-${String(prev.month).padStart(2, "0")}`;
+  const nextKey = `${next.year}-${String(next.month).padStart(2, "0")}`;
+  const startMonth = window.start.slice(0, 7);
+  const endMonth = window.end.slice(0, 7);
+  const cells = [];
+  for (let i = 0; i < firstWeekday; i += 1) cells.push(`<span class="photo-cal-empty"></span>`);
+  for (let dateNum = 1; dateNum <= lastDate; dateNum += 1) {
+    const date = `${year}-${String(month).padStart(2, "0")}-${String(dateNum).padStart(2, "0")}`;
+    const info = byDate.get(date);
+    const holidayName = info?.holidayName || holidays[date] || "";
+    const inWindow = date >= window.start && date <= window.end;
+    const weekday = new Date(Date.UTC(year, month - 1, dateNum)).getUTCDay();
+    const tueThu = weekday === 2 || weekday === 4;
+    const full = !!info?.isFull;
+    const open = !!(inWindow && tueThu && info && !full && (info.slots || []).length);
+    const holiday = !!holidayName;
+    cells.push(`<button class="photo-cal-day house-cal-day ${open ? "open" : ""} ${full ? "full" : ""} ${holiday ? "holiday" : ""} ${date === selected ? "active" : ""}" type="button" data-house-day="${esc(date)}" data-deal="${deal.id}" data-house-open-day="${open ? "1" : "0"}" data-holiday-name="${esc(holidayName)}" ${holiday || open ? "" : "disabled"}>${dateNum}${holiday ? `<span class="holiday-mark" aria-hidden="true">★</span>` : ""}${full ? `<span class="full-mark">Full</span>` : ""}</button>`);
+  }
+  const loading = pick.loading ? `<p class="sub">Loading Kane's schedule…</p>` : "";
+  const error = pick.error ? `<p class="warn">${esc(pick.error)}</p>` : "";
+  const empty = !pick.loading && !pick.error && days.length && !days.some((item) => (item.slots || []).length) ? `<p class="sub">No open house times in the next 30 days.</p>` : "";
+  const banner = pick.holidayBanner || (selected && (byDate.get(selected)?.holidayName || holidays[selected]) ? `Holiday: ${byDate.get(selected)?.holidayName || holidays[selected]}` : "");
+  return `
+    <div class="photo-calendar house-calendar" data-house-picker="${deal.id}">
+      <div class="photo-cal-head">
+        <button class="ghost photo-cal-nav" type="button" data-house-month="-1" data-deal="${deal.id}" ${prevKey < startMonth ? "disabled" : ""} aria-label="Previous month">‹</button>
+        <strong>${esc(monthTitle(year, month))}</strong>
+        <button class="ghost photo-cal-nav" type="button" data-house-month="1" data-deal="${deal.id}" ${nextKey > endMonth ? "disabled" : ""} aria-label="Next month">›</button>
+      </div>
+      <div class="photo-cal-week">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((name) => `<span>${name}</span>`).join("")}</div>
+      <div class="photo-cal-grid">${cells.join("")}</div>
+      <div class="house-legend">
+        <span><i class="legend-open"></i>Open Tue/Thu</span>
+        <span><i class="legend-holiday"></i>Holiday</span>
+        <span><i class="legend-full"></i>Full / closed</span>
+      </div>
+      <p class="house-holiday-banner" data-house-holiday-banner="${deal.id}">${esc(banner)}</p>
+      ${selected && day && (day.slots || []).length ? `<div class="photo-times">${day.slots.map((slot) => `<button class="photo-chip" type="button" data-house-slot="${esc(slot.startIso)}" data-end="${esc(slot.endIso)}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">${esc(slot.label)}</button>`).join("")}</div>` : ""}
+      ${selected && day?.isFull ? `<p class="sub">This day is Full.</p>` : ""}
+      ${loading}${error}${empty}
     </div>
   `;
 }
 
-function calendlyEmbedUrl() {
-  const url = new URL(OPEN_HOUSE_CALENDLY);
-  url.searchParams.set("hide_gdpr_banner", "1");
-  url.searchParams.set("background_color", "0f172a");
-  url.searchParams.set("text_color", "f8fafc");
-  url.searchParams.set("primary_color", "38bdf8");
-  url.searchParams.set("embed_type", "Inline");
-  url.searchParams.set("embed_domain", location.hostname);
-  if (state.me?.name) url.searchParams.set("name", state.me.name);
-  if (state.me?.email) url.searchParams.set("email", state.me.email);
-  return url.toString();
-}
-
 function openHouseModal() {
-  const modal = state.openHouse;
-  if (!modal?.open) return "";
-  const deal = state.deals.find((item) => item.id === modal.dealId);
+  const dealId = Object.keys(state.housePick).map(Number).find((id) => state.housePick[id]?.open);
+  if (!dealId) return "";
+  const deal = state.deals.find((item) => item.id === dealId);
   const step = deal?.steps?.find((item) => item.key === "acq.openhouse");
-  const needsTime = modal.needsTime || (modal.scheduled && !openHouseScheduled(step));
+  if (!deal || !step) return "";
+  const share = !!housePickState(dealId).share;
+  const selected = openHouseUnavailable(step);
   return `
     <div class="house-modal" role="dialog" aria-modal="true" aria-label="Schedule open house">
-      <div class="house-drawer">
-        <div class="house-drawer-head">
+      <div class="photo-dialog">
+        <div class="photo-dialog-head">
           <strong>Schedule open house</strong>
-          <a class="linkish" href="${OPEN_HOUSE_CALENDLY}" target="_blank" rel="noopener noreferrer">Open in new tab</a>
           <button class="modal-close" type="button" data-house-close aria-label="Close">× Close</button>
         </div>
-        ${modal.scheduled ? `<p class="house-confirm">Open house scheduled.</p>` : ""}
-        ${needsTime ? `<label class="house-time">Confirm date and time<input data-house-when="${step?.id || ""}" data-deal="${modal.dealId}" data-share="${modal.share ? "1" : ""}" type="datetime-local" value="${esc(step?.values?.datetime || "")}" /></label>` : ""}
-        <iframe class="house-frame" title="Dispo open house schedule" src="${esc(calendlyEmbedUrl())}"></iframe>
+        ${houseCalendar(deal, step, share)}
         <div class="modal-fallback">
-          <button class="ghost seller-unavailable" type="button" data-house-unavailable="${modal.dealId}" data-step="${modal.stepId || step?.id || ""}" data-deal="${modal.dealId}" data-share="${modal.share ? "1" : ""}">No time works? Seller not available for open house</button>
+          <button class="ghost seller-unavailable${selected ? " selected" : ""}" type="button" data-house-unavailable="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}"${unavailableButtonAttrs(selected)}>No time works? Seller not available for open house</button>
         </div>
       </div>
     </div>
   `;
 }
 
-function openOpenHouseModal(button) {
-  state.openHouse = {
+function queueOpenHouseAvailability() {
+  for (const deal of state.deals) {
+    if (housePickState(deal.id).open) loadOpenHouseAvailability(deal.id);
+  }
+}
+
+function openOpenHouseCalendar(dealId, share = false, stepId = "") {
+  const current = housePickState(dealId);
+  const today = etToday();
+  state.housePick[dealId] = {
+    ...current,
     open: true,
-    dealId: Number(button.dataset.deal),
-    stepId: button.dataset.step,
-    share: button.dataset.share === "1",
-    editing: button.dataset.edit === "1",
-    scheduled: false,
-    needsTime: false,
+    share: !!share,
+    stepId: stepId || current.stepId || "",
+    warning: "",
+    monthYear: current.monthYear || Number(today.slice(0, 4)),
+    monthIndex: current.monthIndex || Number(today.slice(5, 7)),
   };
-  state.highlight = Number(button.dataset.deal);
+  state.openHouse = { open: true, dealId };
+  state.highlight = dealId;
   renderBoard();
+  loadOpenHouseAvailability(dealId, true);
 }
 
 function closeOpenHouseModal() {
-  state.openHouse = null;
-  renderBoard();
-}
-
-function listenForCalendly() {
-  if (window.__ltdCalendlyListen) return;
-  window.__ltdCalendlyListen = true;
-  window.addEventListener("message", onCalendlyMessage);
-}
-
-function calendlyStart(payload) {
-  return payload?.event?.start_time || payload?.event?.startTime || payload?.start_time || payload?.startTime || "";
-}
-
-function toDatetimeLocal(value) {
-  const text = String(value || "").trim();
-  if (!text) return "";
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(text)) return text;
-  const instant = new Date(text);
-  if (Number.isNaN(instant.getTime())) return "";
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Indiana/Indianapolis",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(instant);
-  const pick = (type) => parts.find((part) => part.type === type)?.value || "";
-  return `${pick("year")}-${pick("month")}-${pick("day")}T${pick("hour")}:${pick("minute")}`;
-}
-
-async function onCalendlyMessage(event) {
-  if (!String(event.origin || "").includes("calendly.com")) return;
-  if (event.data?.event !== "calendly.event_scheduled") return;
-  const modal = state.openHouse;
-  if (!modal?.dealId) return;
-  const start = toDatetimeLocal(calendlyStart(event.data.payload || {}));
-  if (start) {
-    state.openHouse = null;
-    await saveStep(modal.dealId, modal.stepId, "acq.openhouse", { answer: "yes", datetime: start, calendly: "scheduled" }, null, modal.share);
-    return;
+  let changed = false;
+  for (const [id, pick] of Object.entries(state.housePick)) {
+    if (!pick?.open) continue;
+    state.housePick[id] = { ...pick, open: false };
+    changed = true;
   }
-  state.openHouse = { ...modal, scheduled: true, needsTime: true, open: true };
+  if (state.openHouse) {
+    state.openHouse = null;
+    changed = true;
+  }
+  if (changed) renderBoard();
+}
+
+async function loadOpenHouseAvailability(dealId, force = false) {
+  const current = housePickState(dealId);
+  if (state.houseLoading.has(dealId)) return;
+  if (!force && (current.days || current.error) && !current.loading) return;
+  state.houseLoading.add(dealId);
+  state.housePick[dealId] = { ...current, loading: true, error: "", open: true };
   renderBoard();
+  try {
+    const { data } = await api(`/api/open-house-availability?days=30&dealId=${encodeURIComponent(dealId)}`);
+    const days = data.days || [];
+    const latest = housePickState(dealId);
+    const selectedDate = days.some((day) => day.date === latest.selectedDate && (day.slots || []).length) ? latest.selectedDate : "";
+    const focus = selectedDate || days.find((day) => (day.slots || []).length)?.date || etToday();
+    const stillOpen = !!latest.open;
+    state.housePick[dealId] = {
+      ...housePickState(dealId),
+      loading: false,
+      days,
+      holidays: data.holidays || {},
+      selectedDate,
+      error: "",
+      open: stillOpen,
+      monthYear: housePickState(dealId).monthYear || Number(focus.slice(0, 4)),
+      monthIndex: housePickState(dealId).monthIndex || Number(focus.slice(5, 7)),
+    };
+  } catch (error) {
+    state.housePick[dealId] = {
+      ...housePickState(dealId),
+      loading: false,
+      days: [],
+      error: error.message || "Could not load Kane's live schedule right now. Please try refreshing.",
+      open: !!housePickState(dealId).open,
+    };
+  } finally {
+    state.houseLoading.delete(dealId);
+    renderBoard();
+  }
+}
+
+async function pickOpenHouseSlot(button) {
+  await saveStep(button.dataset.deal, button.dataset.step, "acq.openhouse", {
+    openHouseSlotStartIso: button.dataset.houseSlot,
+    datetime: button.dataset.houseSlot,
+  }, null, button.dataset.share === "1");
 }
 
 async function saveOpenHouseTime(input) {
   if (!input.value) return;
-  if (state.openHouse) state.openHouse = null;
+  closeOpenHouseModal();
   await saveStep(input.dataset.deal, input.dataset.houseWhen, "acq.openhouse", { answer: "yes", datetime: input.value }, null, input.dataset.share === "1");
 }
 
@@ -545,7 +671,10 @@ async function markOpenHouseAsked(button) {
 }
 
 async function markOpenHouseUnavailable(button) {
-  if (state.openHouse) state.openHouse = null;
+  if (button.disabled) return;
+  const dealId = Number(button.dataset.deal);
+  if (state.housePick[dealId]) state.housePick[dealId] = { ...state.housePick[dealId], open: false };
+  state.openHouse = null;
   await saveStep(button.dataset.deal, button.dataset.step, "acq.openhouse", { sellerUnavailable: "yes" }, null, button.dataset.share === "1");
 }
 
@@ -566,7 +695,17 @@ function photoUnavailable(step) {
 }
 
 function photoUnavailableButton(deal, step, share) {
-  return `<button class="ghost seller-unavailable" type="button" data-photo-unavailable="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Seller not available for photos</button>`;
+  const selected = photoUnavailable(step);
+  return `<button class="ghost seller-unavailable${selected ? " selected" : ""}" type="button" data-photo-unavailable="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}"${unavailableButtonAttrs(selected)}>Seller not available for photos</button>`;
+}
+
+function photoActions(deal, step, share) {
+  return `
+    <div class="photo-actions">
+      <button class="photo-pick" type="button" data-photo-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Pick scheduled date</button>
+      ${photoUnavailableButton(deal, step, share)}
+    </div>
+  `;
 }
 
 function photoScheduleBlock(deal, step, share) {
@@ -582,7 +721,7 @@ function photoScheduleBlock(deal, step, share) {
         <button class="ghost" type="button" data-photo-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Change date</button>
         <button class="linkish photo-clear" type="button" data-photo-clear="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Clear</button>
       </div>
-      ${photoUnavailableButton(deal, step, share)}
+      ${photoActions(deal, step, share)}
       ${warning}
     `;
   }
@@ -590,16 +729,13 @@ function photoScheduleBlock(deal, step, share) {
     return `
       <div class="photo-booked">
         <span class="photo-when">Seller not available for photos</span>
-        <button class="photo-pick" type="button" data-photo-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Pick scheduled date</button>
       </div>
+      ${photoActions(deal, step, share)}
       ${warning}
     `;
   }
   return `
-    <div class="photo-actions">
-      <button class="photo-pick" type="button" data-photo-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Pick scheduled date</button>
-      ${photoUnavailableButton(deal, step, share)}
-    </div>
+    ${photoActions(deal, step, share)}
     ${warning}
   `;
 }
@@ -620,7 +756,7 @@ function photoModal() {
         </div>
         ${photoCalendar(deal, step, share)}
         <div class="modal-fallback">
-          <button class="ghost seller-unavailable" type="button" data-photo-unavailable="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">No time works? Seller not available for photos</button>
+          <button class="ghost seller-unavailable${photoUnavailable(step) ? " selected" : ""}" type="button" data-photo-unavailable="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}"${unavailableButtonAttrs(photoUnavailable(step))}>No time works? Seller not available for photos</button>
         </div>
       </div>
     </div>
@@ -749,6 +885,7 @@ function closePhotoCalendar() {
 }
 
 async function markPhotoUnavailable(button) {
+  if (button.disabled) return;
   const dealId = Number(button.dataset.deal);
   if (state.photoPick[dealId]) state.photoPick[dealId] = { ...state.photoPick[dealId], open: false };
   await saveStep(button.dataset.deal, button.dataset.step, "acq.photos", { sellerUnavailable: "yes" }, null, button.dataset.share === "1");
@@ -826,6 +963,33 @@ function notesField(deal, share) {
       <button class="ghost save-link" type="button" data-save-notes="${deal.id}" data-share="${share ? "1" : ""}">Save notes</button>
     </section>
   `;
+}
+
+function arvStatusLine(deal) {
+  if (state.arvWarning?.dealId === deal.id) {
+    return `<p class="warn" id="arv-warning">${esc(state.arvWarning.message)}</p>`;
+  }
+  if (state.arvStatus?.dealId === deal.id && state.arvStatus.message) {
+    const kind = state.arvStatus.kind === "saved" ? "arv-saved" : "sub";
+    return `<p class="${kind}" id="arv-status">${esc(state.arvStatus.message)}</p>`;
+  }
+  return "";
+}
+
+function queueArvAutosave(input, immediate) {
+  const dealId = String(input.dataset.deal || "");
+  const current = state.arvCheck[dealId] || {};
+  if (current.timer) clearTimeout(current.timer);
+  const run = () => saveLinkField(input);
+  if (immediate) {
+    state.arvCheck[dealId] = { ...current, timer: 0 };
+    run();
+    return;
+  }
+  state.arvCheck[dealId] = {
+    ...current,
+    timer: setTimeout(run, ARV_AUTOSAVE_MS),
+  };
 }
 
 function linkField(deal, field, saved, placeholder, openLabel, share) {
@@ -1107,11 +1271,24 @@ async function saveStep(dealId, stepId, key, values, file, share) {
       if (key === "acq.photos" && values.clear) {
         delete state.photoPick[data.deal.id];
       }
-      if (key === "acq.openhouse") state.openHouse = null;
+      if (key === "acq.openhouse") {
+        state.openHouse = null;
+        if (state.housePick[data.deal.id]) state.housePick[data.deal.id] = { ...state.housePick[data.deal.id], open: false, warning: "" };
+      }
     }
     await render();
   } catch (error) {
-    if (error.status === 409 && (error.code === "slot_unavailable" || /no longer open/.test(error.message))) {
+    if (error.status === 409 && (error.code === "slot_unavailable" || error.code === "day_full" || /no longer open/.test(error.message) || /already has 3 open houses/.test(error.message))) {
+      if (key === "acq.openhouse") {
+        state.housePick[Number(dealId)] = {
+          ...(state.housePick[Number(dealId)] || {}),
+          open: true,
+          warning: error.message || "That time is no longer open on Kane's schedule. Please pick another open time.",
+        };
+        state.openHouse = { open: true, dealId: Number(dealId) };
+        await loadOpenHouseAvailability(Number(dealId), true);
+        return;
+      }
       state.photoPick[Number(dealId)] = {
         ...(state.photoPick[Number(dealId)] || {}),
         open: true,
@@ -1177,16 +1354,56 @@ async function sendFile(input, file) {
 }
 
 async function saveLinkField(input) {
-  if (input.dataset.saving === "1") return;
   const field = input.dataset.link;
   const value = input.value.trim();
   const saved = input.dataset.saved || "";
-  if (value === saved || (!value && !saved)) return;
+  const dealId = String(input.dataset.deal || "");
+  if (field === "arv") {
+    const check = state.arvCheck[dealId] || {};
+    if (check.inFlight && check.value === value) return;
+    if (check.value === value && (check.status === "saved" || check.status === "private") && value === saved) return;
+    if (check.value === value && check.status === "saved" && value === (check.savedValue || saved)) return;
+  }
+  if (input.dataset.saving === "1" && field !== "arv") return;
+  if (value === saved || (!value && !saved)) {
+    if (field === "arv" && value && value === saved) {
+      state.arvStatus = { dealId: Number(dealId), kind: "saved", message: "Saved" };
+      state.arvWarning = null;
+    }
+    return;
+  }
   if (value && !safeLink(value)) {
+    if (field === "arv") {
+      state.arvWarning = { dealId: Number(dealId), message: "Paste a link that starts with http:// or https://" };
+      state.arvStatus = null;
+      const typed = value;
+      renderBoard();
+      const again = document.querySelector(`[data-link="arv"][data-deal="${dealId}"]`);
+      if (again) again.value = typed;
+      return;
+    }
     toast("Paste a link that starts with http:// or https://");
     return;
   }
   input.dataset.saving = "1";
+  if (field === "arv") {
+    state.arvCheck[dealId] = { ...(state.arvCheck[dealId] || {}), inFlight: true, value, status: "checking" };
+    state.arvStatus = { dealId: Number(dealId), kind: "checking", message: "Checking link..." };
+    state.arvWarning = null;
+    const statusNode = document.querySelector("#arv-status") || document.querySelector("#arv-warning");
+    if (statusNode) {
+      statusNode.id = "arv-status";
+      statusNode.className = "sub";
+      statusNode.textContent = "Checking link...";
+    } else {
+      renderBoard();
+      const again = document.querySelector(`[data-link="arv"][data-deal="${dealId}"]`);
+      if (again) {
+        again.value = value;
+        again.focus();
+      }
+    }
+  }
   try {
     const share = input.dataset.share === "1";
     const url = share ? `/api/checklist/${state.route.token}/links` : `/api/deals/${input.dataset.deal}/links`;
@@ -1198,19 +1415,25 @@ async function saveLinkField(input) {
     });
     state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
     if (state.editing) delete state.editing[`${data.id}:${field}`];
-    if (field === "arv") state.arvWarning = null;
+    if (field === "arv") {
+      state.arvWarning = null;
+      state.arvStatus = { dealId: data.id, kind: "saved", message: "Saved" };
+      state.arvCheck[dealId] = { inFlight: false, value, savedValue: value, status: "saved" };
+    }
     state.highlight = data.id;
-    toast(value ? "Link saved" : "Link cleared");
+    if (field !== "arv") toast(value ? "Link saved" : "Link cleared");
     renderBoard();
   } catch (error) {
     input.dataset.saving = "";
     if (field === "arv") {
       const typed = value;
-      const dealId = input.dataset.deal;
+      state.arvCheck[dealId] = { inFlight: false, value, status: "private" };
       state.arvWarning = { dealId: Number(dealId), message: error.message };
+      state.arvStatus = null;
       renderBoard();
       const again = document.querySelector(`[data-link="arv"][data-deal="${dealId}"]`);
       if (again) again.value = typed;
+      return;
     }
     toast(error.message);
   }
@@ -1289,7 +1512,7 @@ async function boot() {
   window.addEventListener("hashchange", render);
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    if (state.openHouse?.open) {
+    if (state.openHouse?.open || Object.values(state.housePick).some((pick) => pick?.open)) {
       event.preventDefault();
       closeOpenHouseModal();
       return;
