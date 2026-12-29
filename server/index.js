@@ -158,7 +158,7 @@ export async function buildApp() {
       return;
     }
     res.setHeader("Cache-Control", "private, no-store");
-    if (isPublicAuthPath(routePath)) {
+    if (isPublicAuthPath(routePath) || routePath === "/api/auth/logout") {
       next();
       return;
     }

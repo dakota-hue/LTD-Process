@@ -19,22 +19,30 @@ export async function seed() {
   return false;
 }
 
+const DESK_MANAGERS = [
+  { email: "kane@selltoltd.com", name: "Kane", tcName: "" },
+  { email: "rocelie@selltoltd.com", name: "Rocelie", tcName: "Rocelie" },
+];
+
 export async function ensureDeskManagers() {
-  const email = "rocelie@selltoltd.com";
-  if (!isDeskManagerEmail(email)) return;
-  const existing = await one("SELECT id, role, name, tc_name FROM users WHERE lower(email) = ?", [email]);
-  if (!existing) {
+  for (const manager of DESK_MANAGERS) {
+    if (!isDeskManagerEmail(manager.email)) continue;
+    const existing = await one("SELECT id, role, name, tc_name FROM users WHERE lower(email) = ?", [manager.email]);
+    if (!existing) {
+      await run(
+        "INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code) VALUES (?, ?, 'manager', 'Manager', '', ?, '')",
+        [manager.name, manager.email, manager.tcName],
+      );
+      continue;
+    }
+    const nextName = String(existing.name || "").trim() || manager.name;
+    const nextTc = String(existing.tc_name || "").trim() || manager.tcName;
+    if (existing.role === "manager" && String(existing.tc_name || "").trim() === nextTc && String(existing.name || "").trim()) continue;
     await run(
-      "INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code) VALUES (?, ?, 'manager', 'Manager', '', 'Rocelie', '')",
-      ["Rocelie", email],
+      "UPDATE users SET role = 'manager', title = 'Manager', name = ?, tc_name = ? WHERE id = ?",
+      [nextName, nextTc, existing.id],
     );
-    return;
   }
-  if (existing.role === "manager" && String(existing.tc_name || "").trim()) return;
-  await run(
-    "UPDATE users SET role = 'manager', title = 'Manager', name = ?, tc_name = ? WHERE id = ?",
-    [String(existing.name || "").trim() || "Rocelie", String(existing.tc_name || "").trim() || "Rocelie", existing.id],
-  );
 }
 
 export function isLiveTestDealStreet(street) {
