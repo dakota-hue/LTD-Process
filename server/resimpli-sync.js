@@ -124,11 +124,13 @@ async function postWebhook(config, rawBody) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), WEBHOOK_TIMEOUT_MS);
   try {
-    const signature = signResimpliWebhook(rawBody, config.secret);
+    const secret = String(config.secret || "").trim();
+    const signature = signResimpliWebhook(rawBody, secret);
     const response = await fetch(config.url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Authorization: `Bearer ${secret}`,
         "X-LTD-Signature": signature.header,
       },
       body: rawBody,

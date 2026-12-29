@@ -127,7 +127,7 @@ export function formatHandoffEmail(deal) {
 }
 
 export function handoffRecipient() {
-  return String(process.env.TC_HANDOFF_EMAIL || "dakota@selltoltd.com").trim();
+  return String(process.env.TC_HANDOFF_EMAIL || "rocelie@selltoltd.com").trim();
 }
 
 async function signedContract(dealId) {
