@@ -1241,6 +1241,7 @@ assert(!appSource.includes('error.status === 401 && state.route?.name !== "share
 assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resend"), "the desk has no Resend TC Email button");
 assert(appSource.includes("handoff email sent to ${status.to}") && !appSource.includes("dakota@selltoltd.com") && !appSource.includes("sent to Dakota"), "Push to TC confirmation uses the actual handoff recipient");
 assert(!appSource.includes("Create manager account") && !appSource.includes("setupCode"), "the desk shows only the normal sign-in page");
+assert(appSource.includes("const formEl = event.currentTarget") && appSource.includes("if (formEl.isConnected) formEl.reset()") && !appSource.includes("event.currentTarget.reset()"), "Team Accounts resets the captured form after the save finishes");
 assert(!appSource.includes("Create your LTD Process login") && !appSource.includes("/setup`,") && appSource.includes("First time here? Set up password") && appSource.includes("Send setup link") && appSource.includes("Forgot Password"), "the desk offers emailed first-time setup and password reset");
 assert(appSource.includes("This deal link cannot create a password") && appSource.includes("Set up password to open this checklist"), "a first-time deal link asks for an emailed setup link");
 assert(!/publish review|security review|checklist-link password/i.test(appSource), "UI copy does not mention a review");
