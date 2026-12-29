@@ -1707,12 +1707,15 @@ globalThis.fetch = async (url, options = {}) => {
   const target = String(url);
   if (target.startsWith("https://resimpli-sync.test/webhook")) {
     const headers = new Headers(options.headers || {});
+    const rawBody = String(options.body || "");
     webhookCalls.push({
       url: target,
       method: options.method || "GET",
       authorization: headers.get("authorization") || "",
+      signature: headers.get("x-ltd-signature") || "",
       contentType: headers.get("content-type") || "",
-      body: JSON.parse(String(options.body || "{}")),
+      rawBody,
+      body: JSON.parse(rawBody || "{}"),
     });
     if (webhookMode === "fail-once" && webhookCalls.filter((call) => call.body.dealId === webhookCalls.at(-1).body.dealId).length === 1) {
       return new Response("unavailable", { status: 503, headers: { "content-type": "text/plain" } });
@@ -1772,11 +1775,18 @@ const pendingPushBody = await pendingPush.json();
 assert(pendingPush.ok && pendingPushBody.sent && pendingPushBody.resimpliSyncStatus === "pending", "Push to TC marks REsimpli sync pending");
 assert(await waitFor(() => webhookCalls.some((call) => call.body.dealId === String(pendingDeal.id))), "Push to TC posts the REsimpli webhook");
 const pendingCall = webhookCalls.find((call) => call.body.dealId === String(pendingDeal.id));
-assert(pendingCall.method === "POST" && pendingCall.authorization === "Bearer resimpli-test-secret" && pendingCall.contentType.includes("application/json"), "the REsimpli webhook uses JSON and bearer auth");
+assert(pendingCall.method === "POST" && pendingCall.contentType.includes("application/json") && !pendingCall.authorization, "the REsimpli webhook uses JSON and does not send bearer auth");
+assert(pendingCall.rawBody === JSON.stringify(pendingCall.body) && pendingCall.rawBody.includes(`"dealId":"${pendingDeal.id}"`), "the REsimpli webhook sends the exact serialized JSON body");
+{
+  const { createHmac } = await import("node:crypto");
+  const match = /^t=(\d+),v1=([0-9a-f]+)$/.exec(pendingCall.signature);
+  const expected = match ? createHmac("sha256", process.env.RESIMPLI_SYNC_WEBHOOK_SECRET).update(`${match[1]}.${pendingCall.rawBody}`).digest("hex") : "";
+  assert(!!match && match[2] === expected, "the REsimpli webhook signs the timestamp and exact body");
+}
 assert(pendingCall.body.event === "deal_pushed_to_tc" && pendingCall.body.address === "31 REsimpli Sync Ave" && pendingCall.body.sellerName === "REsimpli Seller" && pendingCall.body.sellerEmail === "seller@example.com", "the REsimpli webhook payload includes deal and seller fields");
 assert(pendingCall.body.contractDownloadUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${pendingDeal.id}/contract` && pendingCall.body.callbackUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${pendingDeal.id}/resimpli-sync`, "the REsimpli webhook uses the public app origin for contract and callback URLs");
 assert(pendingCall.body.contractFilename === "31 REsimpli Sync Ave Signed Contract.pdf" && pendingCall.body.photosLink === "https://photos.example.com/resimpli", "the REsimpli webhook includes the stored contract filename and photos link");
-assert(!JSON.stringify(pendingCall).includes("resimpli-test-secret") || pendingCall.authorization === "Bearer resimpli-test-secret", "the webhook secret is sent only as bearer auth");
+assert(!pendingCall.rawBody.includes(process.env.RESIMPLI_SYNC_WEBHOOK_SECRET) && !pendingCall.signature.includes(process.env.RESIMPLI_SYNC_WEBHOOK_SECRET), "the webhook secret is not sent in the body or signature header");
 
 const retryDeal = await readyResimpliDeal("32 REsimpli Retry Ave", { envelope: "ENV-RESIMPLI-RETRY" });
 webhookMode = "fail-once";

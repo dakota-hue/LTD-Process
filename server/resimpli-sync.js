@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { asBuffer, one, run } from "./db.js";
 import { appOrigin } from "./handoff-email.js";
 
@@ -113,17 +114,24 @@ export async function buildResimpliPayload(dealId) {
   return payload;
 }
 
-async function postWebhook(config, payload) {
+export function signResimpliWebhook(rawBody, secret, nowMs = Date.now()) {
+  const t = Math.floor(nowMs / 1000);
+  const v1 = createHmac("sha256", String(secret || "")).update(`${t}.${rawBody}`).digest("hex");
+  return { t, v1, header: `t=${t},v1=${v1}` };
+}
+
+async function postWebhook(config, rawBody) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), WEBHOOK_TIMEOUT_MS);
   try {
+    const signature = signResimpliWebhook(rawBody, config.secret);
     const response = await fetch(config.url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${config.secret}`,
+        "X-LTD-Signature": signature.header,
       },
-      body: JSON.stringify(payload),
+      body: rawBody,
       signal: controller.signal,
     });
     return {
@@ -149,10 +157,11 @@ export async function deliverResimpliWebhook(dealId) {
   const config = resimpliWebhookConfig();
   if (!config) return { skipped: true };
   const payload = await buildResimpliPayload(dealId);
-  let result = await postWebhook(config, payload);
+  const rawBody = JSON.stringify(payload);
+  let result = await postWebhook(config, rawBody);
   if (!result.ok && result.retryable) {
     await sleep(retryDelayMs());
-    result = await postWebhook(config, payload);
+    result = await postWebhook(config, rawBody);
   }
   if (!result.ok) {
     const message = result.network
