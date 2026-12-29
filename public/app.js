@@ -162,6 +162,7 @@ function shell(body, share = false, signedIn = true) {
   document.querySelectorAll("[data-house-asked]").forEach((button) => button.addEventListener("click", () => markOpenHouseAsked(button)));
   document.querySelectorAll("[data-house-unavailable]").forEach((button) => button.addEventListener("click", () => markOpenHouseUnavailable(button)));
   document.querySelectorAll("[data-house-clear]").forEach((button) => button.addEventListener("click", () => clearOpenHouse(button)));
+  document.querySelectorAll("[data-resimpli-sync]").forEach((button) => button.addEventListener("click", () => syncResimpli(button)));
   document.querySelectorAll("[data-house-cancel]").forEach((button) => button.addEventListener("click", () => {
     state.houseCancelConfirm = Number(button.dataset.houseCancel);
     renderBoard();
@@ -290,6 +291,7 @@ function dealCard(deal, share = false, nested = false) {
       </div>
       <div class="steps">${deal.steps.map((step, index) => stepCard(deal, step, index, share)).join("")}</div>
       ${sentOpenHouseCancel(deal, share)}
+      ${resimpliSyncBlock(deal, share)}
       ${notesField(deal, share)}
       ${deal.sent ? "" : `<button class="primary push ${deal.ready ? "ready" : ""}" type="button" data-send="${deal.id}" data-share="${share ? "1" : ""}" ${deal.ready ? "" : "disabled"}>${deal.ready ? "Push to TC" : `${deal.complete} of 3 complete`}</button>`}
     </article>
@@ -444,6 +446,40 @@ function houseActions(deal, step, share) {
     <div class="photo-actions">
       <button class="photo-pick" type="button" data-house-open="${deal.id}" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}">Schedule open house</button>
       ${houseUnavailableButton(deal, step, share)}
+    </div>
+  `;
+}
+
+function resimpliHttpUrl(value) {
+  const text = String(value || "").trim();
+  return /^https?:\/\//i.test(text) ? text : "";
+}
+
+function resimpliSyncBlock(deal, share) {
+  if (share || !deal.sent) return "";
+  const status = String(deal.resimpliSyncStatus || "");
+  const url = resimpliHttpUrl(deal.resimpliUrl);
+  if (status === "synced" && url) {
+    return `
+      <div class="resimpli-sync synced">
+        <a class="ghost" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open in REsimpli</a>
+      </div>
+    `;
+  }
+  if (status === "synced") {
+    return `<div class="resimpli-sync synced"><span class="sub">Synced to REsimpli</span></div>`;
+  }
+  if (status === "pending") {
+    return `<div class="resimpli-sync pending"><span>Syncing to REsimpli...</span></div>`;
+  }
+  const note = status === "failed"
+    ? (deal.resimpliSyncError || "REsimpli sync failed.")
+    : "Not yet synced to REsimpli.";
+  const canSync = !!state.me;
+  return `
+    <div class="resimpli-sync ${status === "failed" ? "failed" : "idle"}">
+      <p class="sub">${esc(note)}</p>
+      ${canSync ? `<button class="ghost" type="button" data-resimpli-sync="${deal.id}">Sync to REsimpli</button>` : ""}
     </div>
   `;
 }
@@ -744,6 +780,19 @@ async function markOpenHouseUnavailable(button) {
 
 async function clearOpenHouse(button) {
   await saveStep(button.dataset.deal, button.dataset.step, "acq.openhouse", { clear: true }, null, button.dataset.share === "1");
+}
+
+async function syncResimpli(button) {
+  const dealId = Number(button.dataset.resimpliSync);
+  try {
+    const { data } = await api(`/api/deals/${dealId}/resimpli-sync`, { method: "POST" });
+    state.deal = data;
+    state.deals = state.deals.map((deal) => deal.id === data.id ? data : deal);
+    toast(data.resimpliSyncStatus === "pending" ? "Syncing to REsimpli..." : "REsimpli sync requested");
+    renderBoard();
+  } catch (error) {
+    toast(error.message || "Could not sync to REsimpli.");
+  }
 }
 
 async function confirmHouseCancel(button) {

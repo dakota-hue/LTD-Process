@@ -21,6 +21,7 @@ import {
   requestAuthLink,
   requireFileBudget,
   requireIntakeKey,
+  requireIntegrationKey,
   requireLoginStatusBudget,
   requireOpenHouseCancelBudget,
   requireRepBudget,
@@ -74,6 +75,7 @@ import { STAGES } from "./template.js";
 import { CALENDAR_UNAVAILABLE, nathanAvailability } from "./nathan-calendar.js";
 import { CALENDAR_UNAVAILABLE as OPEN_HOUSE_CALENDAR_UNAVAILABLE, openHouseAvailability } from "./kane-calendar.js";
 import { renderOpenHouseCancelPage } from "./open-house-cancel-page.js";
+import { applyResimpliCallback, queueResimpliSync, storedSignedContract } from "./resimpli-sync.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const upload = multer({
@@ -398,6 +400,35 @@ export async function buildApp() {
       ...(repEmailError ? { rep_email_error: repEmailError } : {}),
     });
   }));
+  app.get("/api/integrations/deals/:id/contract", asyncRoute(async (req, res) => {
+    await requireIntegrationKey(req);
+    const dealId = Number(req.params.id);
+    if (!dealId) throw httpError(404, "Deal not found.");
+    const deal = await one("SELECT id FROM deals WHERE id = ?", [dealId]);
+    if (!deal) throw httpError(404, "Deal not found.");
+    const file = await storedSignedContract(dealId);
+    if (!file) throw httpError(404, "No signed contract is stored for this deal.");
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${file.filename}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.send(file.content);
+  }));
+  app.post("/api/integrations/deals/:id/resimpli-sync", asyncRoute(async (req, res) => {
+    await requireIntegrationKey(req);
+    const dealId = Number(req.params.id);
+    if (!dealId) throw httpError(404, "Deal not found.");
+    const deal = await applyResimpliCallback(dealId, req.body || {});
+    broadcast();
+    res.json({
+      ok: true,
+      dealId: deal.id,
+      resimpliLeadId: deal.resimpliLeadId,
+      resimpliUrl: deal.resimpliUrl,
+      resimpliSyncStatus: deal.resimpliSyncStatus,
+      resimpliSyncedAt: deal.resimpliSyncedAt,
+      resimpliSyncError: deal.resimpliSyncError,
+    });
+  }));
   app.post("/api/deals/:id/rep", asyncRoute(async (req, res) => {
     requireManager(req.actor);
     await requireDealAccess(req.actor, Number(req.params.id));
@@ -424,6 +455,14 @@ export async function buildApp() {
       : await markSentToTc(Number(req.params.id));
     broadcast();
     res.json(deal);
+  }));
+  app.post("/api/deals/:id/resimpli-sync", asyncRoute(async (req, res) => {
+    await requireDealAccess(req.actor, Number(req.params.id));
+    const current = await acqView(Number(req.params.id));
+    if (!current.sent) throw httpError(409, "Sync to REsimpli after the deal is pushed to TC.");
+    await queueResimpliSync(Number(req.params.id));
+    broadcast();
+    res.json(await acqView(Number(req.params.id)));
   }));
   app.post("/api/deals/:id/open-house/cancel", asyncRoute(async (req, res) => {
     await requireDealAccess(req.actor, Number(req.params.id));

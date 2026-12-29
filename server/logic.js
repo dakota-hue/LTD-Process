@@ -1625,6 +1625,11 @@ export async function acqView(dealId, scopeToken = "") {
     ready: complete === 3 && !sent,
     sent,
     sentAt,
+    resimpliLeadId: deal.resimpli_lead_id || "",
+    resimpliUrl: readHttpUrl(deal.resimpli_url),
+    resimpliSyncStatus: deal.resimpli_sync_status || "",
+    resimpliSyncedAt: deal.resimpli_synced_at || "",
+    resimpliSyncError: deal.resimpli_sync_error || "",
     repToken,
     steps,
   };
@@ -1936,7 +1941,16 @@ export async function markSentToTc(dealId) {
   if (view.openHouseCalendarEventId) await ensureOpenHouseCancelToken(dealId);
   const { sendHandoffEmail } = await import("./handoff-email.js");
   view.emailStatus = await sendHandoffEmail(dealId);
-  return view;
+  try {
+    const { queueResimpliSync } = await import("./resimpli-sync.js");
+    await queueResimpliSync(dealId);
+    const synced = await acqView(dealId);
+    synced.emailStatus = view.emailStatus;
+    return synced;
+  } catch (error) {
+    console.error("REsimpli sync could not start", error?.message || "unknown error");
+    return view;
+  }
 }
 
 export async function undoSentToTc(dealId) {
