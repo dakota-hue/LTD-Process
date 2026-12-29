@@ -29,6 +29,23 @@ const NOTES_AUTOSAVE_MS = 1800;
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const money = (value) => (value === null || value === undefined || value === "" ? "" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(value)));
 
+function checklistToken(dealId) {
+  const routeToken = String(state.route?.name === "share" ? state.route.token || "" : "").trim();
+  if (routeToken) return routeToken;
+  const pathToken = location.pathname.match(/^\/(?:task|checklist)\/([^/]+)\/?$/);
+  if (pathToken) return decodeURIComponent(pathToken[1]);
+  const match = state.deals.find((deal) => String(deal.id) === String(dealId) && deal.repToken);
+  return String(match?.repToken || "").trim();
+}
+
+function dealWriteUrl(share, dealPath, checklistSuffix, dealId) {
+  if (share || state.route?.name === "share") {
+    const token = checklistToken(dealId);
+    if (token) return `/api/checklist/${encodeURIComponent(token)}${checklistSuffix}`;
+  }
+  return dealPath;
+}
+
 function currentRoute() {
   const match = location.pathname.match(/^\/(?:task|checklist)\/([^/]+)\/?$/);
   if (match) return { name: "share", token: decodeURIComponent(match[1]) };
@@ -1690,7 +1707,7 @@ async function saveStep(dealId, stepId, key, values, file, share) {
   body.set("payload", JSON.stringify(values));
   body.set("step", key);
   if (file) body.append("files", file);
-  const url = share ? `/api/checklist/${state.route.token}/submit` : `/api/deals/${dealId}/tasks/${stepId}/submit`;
+  const url = dealWriteUrl(share, `/api/deals/${dealId}/tasks/${stepId}/submit`, "/submit", dealId);
   try {
     const { data, status } = await api(url, { method: "POST", body });
     const unselectingUnavailable = values.sellerUnavailable === "";
@@ -1850,7 +1867,7 @@ async function saveLinkField(input) {
   }
   try {
     const share = input.dataset.share === "1";
-    const url = share ? `/api/checklist/${state.route.token}/links` : `/api/deals/${input.dataset.deal}/links`;
+    const url = dealWriteUrl(share, `/api/deals/${input.dataset.deal}/links`, "/links", input.dataset.deal);
     const body = field === "arv" ? { arvSheetUrl: value } : { photosUrl: value };
     const { data } = await api(url, {
       method: "POST",
@@ -1918,7 +1935,7 @@ async function saveNotes(dealId, share) {
   const gen = ++check.gen;
   check.pending = text;
   setNotesStatus(dealId, "saving");
-  const url = share ? `/api/checklist/${state.route.token}/notes` : `/api/deals/${dealId}/notes`;
+  const url = dealWriteUrl(share, `/api/deals/${dealId}/notes`, "/notes", dealId);
   const work = (async () => {
     try {
       const { data } = await api(url, {
@@ -1986,7 +2003,7 @@ async function markSent(event) {
     toast(error.message);
     return;
   }
-  const sentUrl = share ? `/api/checklist/${state.route.token}/sent` : `/api/deals/${id}/sent`;
+  const sentUrl = dealWriteUrl(share, `/api/deals/${id}/sent`, "/sent", id);
   let data;
   try {
     ({ data } = await api(sentUrl, { method: "POST" }));

@@ -22,7 +22,9 @@ export function applyRequestUrl(req) {
   let path = pathname;
   if (embedded) {
     const suffix = embedded.replace(/^\/+/, "");
-    path = suffix.startsWith("api/") || suffix.startsWith("task/") || suffix.startsWith("open-house/") ? `/${suffix}` : `/api/${suffix}`;
+    // /api/:path rewrites arrive as __ltd_path=task/... or checklist/.... Those
+    // must stay under /api. Only open-house cancel pages live outside /api.
+    path = suffix.startsWith("api/") || suffix.startsWith("open-house/") ? `/${suffix}` : `/api/${suffix}`;
   } else if (FUNCTION_PATHS.has(pathname)) {
     const hinted = header(req, ["x-original-uri", "x-forwarded-uri", "x-vercel-original-url", "x-invoke-path"]);
     if (hinted) path = hinted;

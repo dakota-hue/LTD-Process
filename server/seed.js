@@ -11,7 +11,6 @@ const CITY_STATE_ZIP = new Set(["fort", "wayne", "in", "indiana", "46815"]);
 export async function seed() {
   await ensureTemplate();
   await removeSeededContract();
-  await removeLiveTestDeals();
   await retireRemovedReps();
   await upgradeRepTokens();
   await assignFileIds();
