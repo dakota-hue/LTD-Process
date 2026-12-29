@@ -1958,6 +1958,73 @@ const kaneOwnMove = await asUser(kaneCookie, `/api/deals/${kaneCategoryDeal.id}/
 });
 assert(kaneOwnMove.ok && (await kaneOwnMove.json()).tcCategory === "FROR", "a rep can move their own deal into a closed category");
 
+const { isLiveTestDealStreet, removeLiveTestDeals } = await import("./seed.js");
+assert(isLiveTestDealStreet("2210 Inwood Dr"), "2210 Inwood Dr is a removable test deal");
+assert(isLiveTestDealStreet("2210 Inwood Drive"), "2210 Inwood Drive is a removable test deal");
+assert(isLiveTestDealStreet("2210 Inwood Dr, Fort Wayne, IN 46815"), "a full 2210 Inwood address is a removable test deal");
+assert(isLiveTestDealStreet("123 Main St"), "123 Main St is a removable test deal");
+assert(isLiveTestDealStreet("123 Main Street"), "123 Main Street is a removable test deal");
+assert(isLiveTestDealStreet("123 main"), "123 main is a removable test deal");
+assert(!isLiveTestDealStreet("3200 W Grace Ln, Muncie, IN 47304"), "a real deal address is not treated as a test deal");
+assert(!isLiveTestDealStreet("2210 Inwood Court"), "a different Inwood street is not treated as the test deal");
+assert(!isLiveTestDealStreet("123 Main Ave"), "a different Main street is not treated as the test deal");
+assert(!isLiveTestDealStreet("1234 Main St"), "a nearby house number is not treated as the test deal");
+
+const keepDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "3200 W Grace Ln", hbsName: "Andrew", purchasePrice: "78000", dateUc: "2026-12-17" }),
+});
+const keepDealBody = await keepDeal.json();
+const inwoodDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "2210 Inwood Drive", hbsName: "Dominick", purchasePrice: "123", dateUc: "2026-12-17" }),
+});
+const inwoodDealBody = await inwoodDeal.json();
+const mainDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "123 Main Street", hbsName: "Andrew", purchasePrice: "5", dateUc: "2026-12-17" }),
+});
+const mainDealBody = await mainDeal.json();
+assert(keepDeal.ok && inwoodDeal.ok && mainDeal.ok, "cleanup fixtures can be created");
+
+process.env.NATHAN_CALENDAR_BRIDGE_URL = "https://nathan-calendar-bridge.test/exec";
+process.env.NATHAN_CALENDAR_BRIDGE_SECRET = "test-bridge-secret";
+const cleanupCancelCalls = [];
+const cleanupHouseCancelCalls = [];
+const beforeCleanupFetch = globalThis.fetch;
+globalThis.fetch = async (url, options = {}) => {
+  const target = String(url);
+  if (target.startsWith("https://nathan-calendar-bridge.test/exec") && (options.method || "GET") !== "GET") {
+    const payload = JSON.parse(options.body || "{}");
+    if (payload.action === "cancel") cleanupCancelCalls.push(payload);
+    if (payload.action === "open_house_cancel") cleanupHouseCancelCalls.push(payload);
+    return new Response(JSON.stringify({ ok: true, canceled: true }), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  return beforeCleanupFetch(url, options);
+};
+await run(
+  "UPDATE deals SET photo_calendar_event_id = ?, photo_slot_start_iso = ? WHERE id = ?",
+  ["evt-photo-test-main", "2026-12-30T18:33:00.000Z", mainDealBody.id],
+);
+await run(
+  "UPDATE deals SET open_house_calendar_event_id = ?, open_house_slot_start_iso = ? WHERE id = ?",
+  ["evt-house-test-inwood", "2026-12-31T17:00:00.000Z", inwoodDealBody.id],
+);
+const removed = await removeLiveTestDeals();
+assert(cleanupCancelCalls.some((call) => call.eventId === "evt-photo-test-main" && call.action === "cancel"), "startup cleanup cancels a booked Nathan Photos event");
+assert(cleanupHouseCancelCalls.some((call) => call.eventId === "evt-house-test-inwood" && call.action === "open_house_cancel"), "startup cleanup cancels a booked Kane Open House");
+assert(removed.some((row) => row.id === inwoodDealBody.id) && removed.some((row) => row.id === mainDealBody.id), "startup cleanup reports both test deals");
+const afterCleanup = await fetch(`${base}/api/deals`).then((res) => res.json());
+assert(!afterCleanup.deals.some((deal) => deal.id === inwoodDealBody.id || deal.id === mainDealBody.id), "startup cleanup removes both test deals");
+assert(afterCleanup.deals.some((deal) => deal.id === keepDealBody.id), "startup cleanup leaves a real deal in place");
+assert(!afterCleanup.deals.some((deal) => isLiveTestDealStreet(deal.profile?.street || deal.street || deal.address)), "startup cleanup leaves no matching test deal on the board");
+globalThis.fetch = beforeCleanupFetch;
+delete process.env.NATHAN_CALENDAR_BRIDGE_URL;
+delete process.env.NATHAN_CALENDAR_BRIDGE_SECRET;
+
 server.close();
 if (failed) {
   console.error(`${failed} failed`);
