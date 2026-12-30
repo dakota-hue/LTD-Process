@@ -464,9 +464,7 @@ export function isPublicAuthPath(routePath) {
     || routePath === "/api/auth/setup-status"
     || routePath === "/api/auth/request-link"
     || routePath === "/api/auth/setup-link"
-    || routePath === "/api/auth/google"
-    || routePath === "/api/auth/google/callback"
-    || routePath === "/api/auth/google/status"
+    || routePath === "/api/auth/magic-link"
     || routePath === "/api/intake/signed-contract"
   ) {
     return true;

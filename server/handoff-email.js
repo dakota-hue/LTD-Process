@@ -372,6 +372,50 @@ export async function sendAuthEmail({ to, name, purpose, token }) {
   return { sent: true, to };
 }
 
+const capturedMagicMail = [];
+
+export function takeCapturedMagicMail() {
+  return capturedMagicMail.splice(0, capturedMagicMail.length);
+}
+
+export function formatMagicLinkEmail({ name, token }) {
+  const signInUrl = `${appOrigin()}/api/auth/magic-link?token=${encodeURIComponent(token)}`;
+  const subject = "Sign in to LTD Process";
+  const greeting = name ? `Hi ${name},` : "Hi,";
+  const intro = "Use this one-time link to sign in to LTD Process. It expires in 15 minutes.";
+  const text = [greeting, "", intro, "", `Sign in to LTD Process: ${signInUrl}`].join("\n");
+  const html = `<!DOCTYPE html><html><body style="margin:0;background:#f4f6f8;font-family:Arial,sans-serif;color:#1b1f24">
+    <div style="max-width:640px;margin:24px auto;background:#fff;border:1px solid #e3e7ec;border-radius:12px;padding:24px">
+      <p style="margin:0 0 4px;font-size:12px;letter-spacing:.08em;color:#5c6570">LTD PROPERTY GROUP</p>
+      <h1 style="margin:0 0 16px;font-size:22px">Sign in to LTD Process</h1>
+      <p style="margin:0 0 16px">${esc(greeting)}</p>
+      <p style="margin:0 0 16px">${esc(intro)}</p>
+      <p style="margin:24px 0 0"><a href="${esc(signInUrl)}" style="display:inline-block;background:#1d4f91;color:#fff;text-decoration:none;padding:12px 18px;border-radius:8px">Sign in to LTD Process</a></p>
+      <p style="margin:12px 0 0"><a href="${esc(signInUrl)}" style="color:#1d4f91">${esc(signInUrl)}</a></p>
+    </div>
+  </body></html>`;
+  return { subject, text, html, signInUrl };
+}
+
+export async function sendMagicLinkEmail({ to, name, token }) {
+  const message = formatMagicLinkEmail({ name, token });
+  if (process.env.LTD_CAPTURE_MAIL === "1") {
+    capturedMagicMail.push({ to, token, ...message });
+    return { sent: true, to };
+  }
+  const smtpHost = process.env.SMTP_HOST?.trim() || "";
+  const resendKey = process.env.RESEND_API_KEY?.trim() || "";
+  if (!smtpHost && !resendKey) {
+    return { sent: false, reason: "Email is not configured." };
+  }
+  const from = smtpHost
+    ? (process.env.SMTP_FROM?.trim() || process.env.SMTP_USER || "LTD Process <docs@selltoltd.com>")
+    : await handoffFromAddress();
+  if (smtpHost) await sendWithSmtp({ to, from, subject: message.subject, text: message.text, html: message.html });
+  else await sendWithResend({ to, from, subject: message.subject, text: message.text, html: message.html });
+  return { sent: true, to };
+}
+
 const capturedUnderwriteMail = [];
 
 export function takeCapturedUnderwriteMail() {
