@@ -281,6 +281,24 @@ export function openHouseStepSatisfied(task) {
   return false;
 }
 
+export function arvUnderwrittenAnswer(deal) {
+  const value = String(deal?.arv_underwritten || deal?.arvUnderwritten || "").trim().toLowerCase();
+  return value === "yes" || value === "no" ? value : "";
+}
+
+export function arvUnderwrittenLabel(deal) {
+  const answer = arvUnderwrittenAnswer(deal);
+  if (!answer) return "";
+  if (answer === "no" && (deal?.arv_underwrite_email_sent_at || deal?.arvUnderwriteEmailSentAt)) {
+    return "No — sent to Kane";
+  }
+  return answer === "yes" ? "Yes" : "No";
+}
+
+export function arvStepSatisfied(deal) {
+  return !!readHttpUrl(deal?.arv_sheet_url || deal?.arvSheetUrl) && !!arvUnderwrittenAnswer(deal);
+}
+
 export function photosStepSatisfied(task, deal = null) {
   const values = parseJson(task?.gate_json, {});
   if (sellerUnavailable(values)) return true;
@@ -293,10 +311,17 @@ export function photosStepSatisfied(task, deal = null) {
 
 export function evaluateTask(task, files, deal = null) {
   if (task.template_key === "acq.arv") {
-    if (readHttpUrl(deal?.arv_sheet_url)) return { satisfied: true, missing: [], auto: false };
+    if (arvStepSatisfied(deal)) return { satisfied: true, missing: [], auto: false };
+    if (!readHttpUrl(deal?.arv_sheet_url)) {
+      return {
+        satisfied: false,
+        missing: [{ severity: "red", message: "Paste the ARV sheet link." }],
+        auto: false,
+      };
+    }
     return {
       satisfied: false,
-      missing: [{ severity: "red", message: "Paste the ARV sheet link." }],
+      missing: [{ severity: "red", message: "Answer whether it has been underwritten within the last 2 weeks." }],
       auto: false,
     };
   }
@@ -1336,6 +1361,11 @@ export async function submitTask(dealId, taskId, actor, values, uploads) {
   }
   let gateState = { ...parseJson(task.gate_json, {}), ...values };
   if (values.checks && typeof values.checks === "object") gateState.checks = values.checks;
+  if (task.template_key === "acq.arv" && Object.prototype.hasOwnProperty.call(values || {}, "underwritten")) {
+    await saveArvUnderwritten(dealId, values.underwritten);
+    deal = await loadDeal(dealId);
+    gateState.underwritten = arvUnderwrittenAnswer(deal);
+  }
   if (task.template_key === "acq.photos") {
     gateState = await applyPhotoSchedule(deal, parseJson(task.gate_json, {}), gateState, values);
     deal = await loadDeal(dealId);
@@ -1351,7 +1381,7 @@ export async function submitTask(dealId, taskId, actor, values, uploads) {
   const freshTask = { ...task, gate_json: JSON.stringify(gateState) };
   const evaluation = evaluateTask(freshTask, await loadFiles(dealId), deal);
   if (!evaluation.satisfied) {
-    if ((task.template_key === "acq.photos" || task.template_key === "acq.openhouse") && isDone(freshTask)) {
+    if ((task.template_key === "acq.arv" || task.template_key === "acq.photos" || task.template_key === "acq.openhouse") && isDone(freshTask)) {
       await run("UPDATE tasks SET status = 'open', completed_by = NULL, completed_at = NULL WHERE id = ?", [freshTask.id]);
     }
     await recompute(dealId, actor);
@@ -1583,12 +1613,13 @@ export async function acqView(dealId, scopeToken = "") {
       key,
       title: task.title,
       instructions: task.instructions,
-      done: key === "acq.arv" ? !!link : key === "acq.photos" ? (photosStepSatisfied(task, deal) || isDone(task)) : key === "acq.openhouse" ? (openHouseStepSatisfied(task) || isDone(task)) : isDone(task),
+      done: key === "acq.arv" ? arvStepSatisfied(deal) : key === "acq.photos" ? (photosStepSatisfied(task, deal) || isDone(task)) : key === "acq.openhouse" ? (openHouseStepSatisfied(task) || isDone(task)) : isDone(task),
       values: {
         answer: values.answer || "",
         datetime: values.datetime || "",
         asked: values.asked || "",
         sellerUnavailable: values.sellerUnavailable || "",
+        underwritten: key === "acq.arv" ? arvUnderwrittenAnswer(deal) : "",
         photoSlotStartIso: key === "acq.photos" ? (deal.photo_slot_start_iso || values.photoSlotStartIso || "") : "",
         openHouseSlotStartIso: key === "acq.openhouse" ? (deal.open_house_slot_start_iso || values.openHouseSlotStartIso || "") : "",
       },
@@ -1623,6 +1654,9 @@ export async function acqView(dealId, scopeToken = "") {
     envelopeId: deal.docusign_envelope_id || "",
     signedContract: signed?.public_id ? { id: signed.public_id, name: signed.display_name, url: fileUrl(signed.public_id) } : null,
     arvSheetUrl: readHttpUrl(deal.arv_sheet_url),
+    arvUnderwritten: arvUnderwrittenAnswer(deal),
+    arvUnderwriteEmailSentAt: deal.arv_underwrite_email_sent_at || "",
+    arvUnderwriteEmailError: deal.arv_underwrite_email_error || "",
     photosUrl: readHttpUrl(deal.photos_url),
     photoCalendarEventId: deal.photo_calendar_event_id || "",
     photoSlotStartIso: deal.photo_slot_start_iso || "",
@@ -1697,10 +1731,66 @@ export async function saveDealLinks(dealId, input, actor) {
       }
     }
   }
+  await maybeSendArvUnderwriteEmail(dealId);
   await recompute(dealId, actor);
   const view = await acqView(dealId);
   if (hasArv) view.arvAddressWarning = arvAddressWarningText;
   return view;
+}
+
+function normalizeArvUnderwritten(value) {
+  const text = String(value ?? "").trim().toLowerCase();
+  if (text === "yes" || text === "no") return text;
+  return "";
+}
+
+export async function saveArvUnderwritten(dealId, value) {
+  await loadDeal(dealId);
+  const answer = normalizeArvUnderwritten(value);
+  await run(
+    "UPDATE deals SET arv_underwritten = ?, updated_at = ? WHERE id = ?",
+    [answer || null, nowIso(), dealId],
+  );
+  const task = await one("SELECT id, gate_json, status FROM tasks WHERE deal_id = ? AND template_key = 'acq.arv'", [dealId]);
+  if (task) {
+    const gate = parseJson(task.gate_json, {});
+    gate.underwritten = answer;
+    await run("UPDATE tasks SET gate_json = ? WHERE id = ?", [JSON.stringify(gate), task.id]);
+  }
+  await maybeSendArvUnderwriteEmail(dealId);
+  const deal = await loadDeal(dealId);
+  const arv = await one("SELECT * FROM tasks WHERE deal_id = ? AND template_key = 'acq.arv'", [dealId]);
+  if (arv) {
+    const evaluation = evaluateTask(arv, await loadFiles(dealId), deal);
+    if (evaluation.satisfied) {
+      if (!isDone(arv)) await markComplete(arv, parseJson(arv.gate_json, {}), null, null);
+    } else if (arv.status === "complete") {
+      await run("UPDATE tasks SET status = 'open', completed_by = NULL, completed_at = NULL WHERE id = ?", [arv.id]);
+    }
+  }
+  await recompute(dealId);
+  return acqView(dealId);
+}
+
+export async function maybeSendArvUnderwriteEmail(dealId) {
+  const deal = await loadDeal(dealId);
+  if (arvUnderwrittenAnswer(deal) !== "no") return { sent: false, skipped: true };
+  if (deal.arv_underwrite_email_sent_at) return { sent: false, alreadySent: true };
+  if (!readHttpUrl(deal.arv_sheet_url)) return { sent: false, waitingForArv: true };
+  const { sendArvUnderwriteEmail } = await import("./handoff-email.js");
+  const result = await sendArvUnderwriteEmail(dealId);
+  if (result?.sent) {
+    await run(
+      "UPDATE deals SET arv_underwrite_email_sent_at = ?, arv_underwrite_email_error = NULL, updated_at = ? WHERE id = ? AND (arv_underwrite_email_sent_at IS NULL OR arv_underwrite_email_sent_at = '')",
+      [nowIso(), nowIso(), dealId],
+    );
+    return result;
+  }
+  await run(
+    "UPDATE deals SET arv_underwrite_email_error = ?, updated_at = ? WHERE id = ?",
+    [String(result?.reason || "Could not email Kane to underwrite. The No answer is saved.").slice(0, 400), nowIso(), dealId],
+  );
+  return result || { sent: false };
 }
 
 export async function saveAdditionalNotes(dealId, notes) {

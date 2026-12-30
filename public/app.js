@@ -165,6 +165,7 @@ function shell(body, share = false, signedIn = true) {
   document.querySelectorAll("[data-filter]").forEach((button) => button.addEventListener("click", () => { state.filter = button.dataset.filter; render(); }));
   document.querySelectorAll("[data-rep]").forEach((select) => select.addEventListener("change", () => { state.rep = select.value; render(); }));
   document.querySelectorAll("[data-choice]").forEach((button) => button.addEventListener("click", onChoice));
+  document.querySelectorAll("[data-underwritten]").forEach((button) => button.addEventListener("click", () => saveArvUnderwritten(button)));
   document.querySelectorAll("[data-send]").forEach((button) => button.addEventListener("click", markSent));
   document.querySelectorAll("[data-toggle-sent]").forEach((button) => button.addEventListener("click", () => toggleSentDeal(button.dataset.toggleSent)));
   document.querySelectorAll("[data-tc-category]").forEach((select) => {
@@ -623,6 +624,7 @@ function stepCard(deal, step, index, share) {
         <p class="sub">Paste the link to the filled-out ARV sheet.</p>
         ${linkField(deal, "arv", deal.arvSheetUrl || step.url, "Paste ARV sheet link (https://...)", "Open ARV Sheet", share)}
         ${arvStatusLine(deal)}
+        ${arvUnderwrittenQuestion(deal, step, share)}
       </section>
     `;
   }
@@ -1395,6 +1397,40 @@ async function flushDealNotes(dealId, share) {
   await saveNotes(dealId, share);
 }
 
+function arvUnderwrittenQuestion(deal, step, share) {
+  const answer = deal.arvUnderwritten || step?.values?.underwritten || "";
+  return `
+    <p class="sub arv-underwrite-q">Has it been underwritten within the last 2 weeks?</p>
+    <div class="toggles">
+      <button class="toggle${answer === "yes" ? " on-yes" : ""}" type="button" data-underwritten="yes" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" aria-pressed="${answer === "yes" ? "true" : "false"}">Yes</button>
+      <button class="toggle${answer === "no" ? " on-no" : ""}" type="button" data-underwritten="no" data-step="${step.id}" data-deal="${deal.id}" data-share="${share ? "1" : ""}" aria-pressed="${answer === "no" ? "true" : "false"}">No</button>
+    </div>
+    ${arvUnderwriteStatus(deal)}
+  `;
+}
+
+function arvUnderwriteStatus(deal) {
+  if ((deal.arvUnderwritten || "") !== "no") return "";
+  if (deal.arvUnderwriteEmailSentAt) {
+    return `<p class="arv-saved" id="arv-underwrite-status">Sent to Kane (kane@selltoltd.com) to underwrite</p>`;
+  }
+  if (!deal.arvSheetUrl) {
+    return `<p class="sub" id="arv-underwrite-status">Add the ARV sheet link to send to Kane for underwriting</p>`;
+  }
+  if (deal.arvUnderwriteEmailError) {
+    return `<p class="warn" id="arv-underwrite-status">${esc(deal.arvUnderwriteEmailError)}</p>`;
+  }
+  return "";
+}
+
+async function saveArvUnderwritten(button) {
+  const deal = state.deals.find((item) => String(item.id) === String(button.dataset.deal));
+  const current = deal?.arvUnderwritten || "";
+  const choice = button.dataset.underwritten;
+  const next = current === choice ? "" : choice;
+  await saveStep(button.dataset.deal, button.dataset.step, "acq.arv", { underwritten: next }, null, button.dataset.share === "1");
+}
+
 function arvStatusLine(deal) {
   const warning = state.arvWarning?.dealId === deal.id
     ? (state.arvWarning.kind === "address"
@@ -1731,7 +1767,9 @@ async function saveStep(dealId, stepId, key, values, file, share) {
   try {
     const { data, status } = await api(url, { method: "POST", body });
     const unselectingUnavailable = values.sellerUnavailable === "";
+    const savingUnderwritten = key === "acq.arv" && Object.prototype.hasOwnProperty.call(values, "underwritten");
     if (status === 422 && unselectingUnavailable && data.deal) toast("Saved");
+    else if (status === 422 && savingUnderwritten && data.deal) toast("Saved");
     else if (status === 422) toast(data.missing?.[0]?.message || data.error || "Still needs an answer");
     else if (data.deal) toast("Saved");
     if (data.deal) {

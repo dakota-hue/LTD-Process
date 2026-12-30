@@ -5,7 +5,7 @@ export const DEFAULT_TEMPLATE = [
     phase: "Acquisitions",
     sort: 10,
     title: "ARV Sheet",
-    instructions: "Paste the link to the filled-out ARV sheet.",
+    instructions: "Paste the link to the filled-out ARV sheet and answer whether it has been underwritten within the last 2 weeks.",
     gate: "form",
     required: 1,
     optional: 0,
