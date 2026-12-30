@@ -139,6 +139,18 @@ function showRememberedToast() {
 }
 
 function shell(body, share = false, signedIn = true) {
+  if (!signedIn && !share) {
+    app.innerHTML = `
+      <main class="auth-page">
+        <img class="auth-logo" src="/brand/white-ltd-logo.png" alt="LTD Property Group" />
+        ${body}
+      </main>
+      ${photoModal()}
+      ${openHouseModal()}
+      ${uploadModal()}
+    `;
+    return;
+  }
   app.innerHTML = `
     <header class="top">
       <div class="top-inner">
@@ -2113,6 +2125,21 @@ function magicErrorMessage() {
   return String(new URLSearchParams(location.search).get("magic_error") || "").trim();
 }
 
+function workEmailReady(email) {
+  const clean = String(email || "").trim().toLowerCase();
+  const at = clean.lastIndexOf("@");
+  if (at <= 0 || at !== clean.indexOf("@") || at === clean.length - 1) return false;
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  if (!local || /\s/.test(local) || local.includes("@")) return false;
+  return domain === "selltoltd.com";
+}
+
+function promptWorkEmail(input, note, message) {
+  if (note) note.textContent = message;
+  input?.focus();
+}
+
 async function requestMagicLinkFrom(email, noteId) {
   const note = document.getElementById(noteId);
   const res = await fetch("/api/auth/magic-link", {
@@ -2128,6 +2155,20 @@ async function requestMagicLinkFrom(email, noteId) {
     return;
   }
   note.textContent = data.message || "Check your inbox for a 1-click sign-in link.";
+}
+
+async function sendGmailLinkFrom(input, noteId) {
+  const note = document.getElementById(noteId);
+  const email = String(input?.value || "").trim();
+  if (!email) {
+    promptWorkEmail(input, note, "Enter your @selltoltd.com email, then tap Continue with Gmail link again.");
+    return;
+  }
+  if (!workEmailReady(email)) {
+    promptWorkEmail(input, note, "Use your @selltoltd.com email.");
+    return;
+  }
+  await requestMagicLinkFrom(email, noteId);
 }
 
 function bindSignIn(prefillEmail = "") {
@@ -2154,10 +2195,14 @@ function bindSignIn(prefillEmail = "") {
     state.boardLoaded = false;
     await render();
   });
-  document.getElementById("forgot-password")?.addEventListener("click", () => renderRequestLink("reset"));
-  document.getElementById("magic-link")?.addEventListener("click", async () => {
-    const email = document.querySelector('#account-form input[name="email"]')?.value || "";
-    await requestMagicLinkFrom(email, "account-error");
+  document.getElementById("forgot-password")?.addEventListener("click", () => {
+    renderRequestLink("reset", emailInput?.value || "");
+  });
+  document.getElementById("create-login")?.addEventListener("click", () => {
+    renderRequestLink("setup", emailInput?.value || "");
+  });
+  document.getElementById("gmail-link")?.addEventListener("click", async () => {
+    await sendGmailLinkFrom(emailInput, "account-error");
   });
 }
 
@@ -2165,63 +2210,53 @@ async function renderLock(prefillEmail = "") {
   clearToasts();
   const magicError = magicErrorMessage();
   shell(`
-    <div class="center">
-      <form class="form-card" id="account-form">
-        <h1>Sign in</h1>
-        <p class="sub">For @selltoltd.com team members only. Sign in with your email and password, or request a 1-click sign-in link.</p>
-        <label>Email<input name="email" type="email" autocomplete="username" required /></label>
-        <label>Password<input name="password" type="password" autocomplete="current-password" required /></label>
-        <button class="primary" type="submit">Sign in</button>
-        <button class="ghost" type="button" id="magic-link">Email me a 1-click sign-in link</button>
-        <p class="auth-links">
-          <button class="auth-link" type="button" id="forgot-password">Forgot Password</button>
-        </p>
-        <p class="sub" id="account-error">${esc(magicError)}</p>
-      </form>
-      <form class="form-card setup-card" id="home-setup-form">
-        <h2>First time here? Set up password</h2>
-        <p class="sub">For @selltoltd.com team members only. Enter your team email and we will send a one-time setup link. Open that email to create your password.</p>
-        <label>Team email<input name="email" type="email" autocomplete="username" required /></label>
-        <button class="primary" type="submit">Send setup link</button>
-        <p class="sub" id="home-setup-error"></p>
+    <div class="signin-wrap">
+      <form class="form-card signin-card" id="account-form">
+        <h1>Sign in to LTD Process</h1>
+        <p class="sub">For LTD team members. Use your @selltoltd.com email.</p>
+        <button class="gmail-link" type="button" id="gmail-link">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 6.5h16v11H4z"/>
+            <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="m4.4 7 7.6 6 7.6-6"/>
+          </svg>
+          Continue with Gmail link
+        </button>
+        <p class="gmail-hint">Sends a 1-click sign-in link to your Gmail.</p>
+        <div class="or-divider" role="separator"><span>or</span></div>
+        <label>Work email<input name="email" type="email" autocomplete="username" placeholder="you@selltoltd.com" required /></label>
+        <div class="password-field">
+          <div class="label-row">
+            <label for="signin-password">Password</label>
+            <button class="auth-link" type="button" id="forgot-password">Forgot password?</button>
+          </div>
+          <input id="signin-password" name="password" type="password" autocomplete="current-password" required />
+        </div>
+        <button class="primary signin-submit" type="submit">Sign in</button>
+        <p class="sub signin-note" id="account-error">${esc(magicError)}</p>
+        <p class="signin-foot">First time here? <button class="auth-link" type="button" id="create-login">Create your login</button></p>
       </form>
     </div>
   `, false, false);
   bindSignIn(prefillEmail);
-  const setupEmail = document.querySelector('#home-setup-form input[name="email"]');
-  if (setupEmail && prefillEmail) setupEmail.value = prefillEmail;
-  document.getElementById("home-setup-form")?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const res = await fetch("/api/auth/request-link", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: form.get("email"), purpose: "setup" }),
-    });
-    const data = await res.json().catch(() => ({}));
-    const note = document.getElementById("home-setup-error");
-    if (!res.ok) {
-      note.textContent = data.error || "Could not send that link.";
-      return;
-    }
-    note.textContent = data.message || "If that email is on the team list, we sent a setup link. Check your inbox.";
-  });
 }
 
-function renderRequestLink(purpose) {
+function renderRequestLink(purpose, prefillEmail = "") {
   const reset = purpose === "reset";
   shell(`
-    <form class="form-card" id="request-form">
-      <h1>${reset ? "Reset your password" : "Set up your login"}</h1>
-      <p class="sub">${reset ? "For @selltoltd.com team members only. Enter your team email and we will send a one-time reset link." : "For @selltoltd.com team members only. Enter your team email and we will send a one-time setup link."}</p>
-      <label>Email<input name="email" type="email" autocomplete="username" required /></label>
-      <button class="primary" type="submit">${reset ? "Send reset link" : "Send setup link"}</button>
-      <p class="auth-links"><button class="linkish" type="button" id="back-signin">Back to sign in</button></p>
-      <p class="sub" id="account-error"></p>
-    </form>
+    <div class="signin-wrap">
+      <form class="form-card signin-card" id="request-form">
+        <h1>${reset ? "Reset your password" : "Set up your login"}</h1>
+        <p class="sub">${reset ? "For @selltoltd.com team members only. Enter your team email and we will send a one-time reset link." : "For @selltoltd.com team members only. Enter your team email and we will send a one-time setup link."}</p>
+        <label>Work email<input name="email" type="email" autocomplete="username" placeholder="you@selltoltd.com" required /></label>
+        <button class="primary signin-submit" type="submit">${reset ? "Send reset link" : "Send setup link"}</button>
+        <p class="auth-links"><button class="linkish" type="button" id="back-signin">Back to sign in</button></p>
+        <p class="sub signin-note" id="account-error"></p>
+      </form>
+    </div>
   `, false, false);
-  document.getElementById("back-signin").addEventListener("click", () => renderLock());
+  const requestEmail = document.querySelector('#request-form input[name="email"]');
+  if (requestEmail && prefillEmail) requestEmail.value = prefillEmail;
+  document.getElementById("back-signin").addEventListener("click", () => renderLock(prefillEmail));
   document.getElementById("request-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -2244,24 +2279,37 @@ function renderRequestLink(purpose) {
 async function renderTaskSetup(status) {
   const magicError = magicErrorMessage();
   shell(`
-    <form class="form-card" id="task-setup-form">
-      <h1>Set up password to open this checklist</h1>
-      <p class="sub">For @selltoltd.com team members only. This deal link cannot create a password. Enter your team email and we will send a one-time setup link. After you have a password, sign in here.</p>
-      <label>Team email<input name="email" type="email" autocomplete="username" value="${esc(status.email || "")}" required /></label>
-      <button class="primary" type="submit">Send setup link</button>
-      <button class="ghost" type="button" id="magic-link">Email me a 1-click sign-in link</button>
-      <p class="auth-links">
-        <button class="auth-link" type="button" id="forgot-password">Forgot Password</button>
-        <button class="linkish" type="button" id="task-signin">Already have a password? Sign in</button>
-      </p>
-      <p class="sub" id="account-error">${esc(magicError)}</p>
-    </form>
+    <div class="signin-wrap">
+      <form class="form-card signin-card" id="task-setup-form">
+        <h1>Set up password to open this checklist</h1>
+        <p class="sub">For @selltoltd.com team members only. This deal link cannot create a password. Enter your team email and we will send a one-time setup link. After you have a password, sign in here.</p>
+        <button class="gmail-link" type="button" id="gmail-link">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 6.5h16v11H4z"/>
+            <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="m4.4 7 7.6 6 7.6-6"/>
+          </svg>
+          Continue with Gmail link
+        </button>
+        <p class="gmail-hint">Sends a 1-click sign-in link to your Gmail.</p>
+        <div class="or-divider" role="separator"><span>or</span></div>
+        <label>Work email<input name="email" type="email" autocomplete="username" placeholder="you@selltoltd.com" value="${esc(status.email || "")}" required /></label>
+        <button class="primary signin-submit" type="submit">Send setup link</button>
+        <p class="auth-links">
+          <button class="auth-link" type="button" id="forgot-password">Forgot password?</button>
+          <button class="linkish" type="button" id="task-signin">Already have a password? Sign in</button>
+        </p>
+        <p class="sub signin-note" id="account-error">${esc(magicError)}</p>
+      </form>
+    </div>
   `, false, false);
-  document.getElementById("magic-link")?.addEventListener("click", async () => {
-    const email = document.querySelector('#task-setup-form input[name="email"]')?.value || "";
-    await requestMagicLinkFrom(email, "account-error");
+  document.getElementById("gmail-link")?.addEventListener("click", async () => {
+    const emailInput = document.querySelector('#task-setup-form input[name="email"]');
+    await sendGmailLinkFrom(emailInput, "account-error");
   });
-  document.getElementById("forgot-password")?.addEventListener("click", () => renderRequestLink("reset"));
+  document.getElementById("forgot-password")?.addEventListener("click", () => {
+    const email = document.querySelector('#task-setup-form input[name="email"]')?.value || "";
+    renderRequestLink("reset", email);
+  });
   document.getElementById("task-signin")?.addEventListener("click", () => renderLock(status.email || ""));
   document.getElementById("task-setup-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -2301,25 +2349,29 @@ async function renderClaimPassword(token) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     shell(`
-      <div class="form-card">
-        <h1>This link is no longer valid</h1>
-        <p class="sub">${esc(data.error || "This setup link is invalid or has expired.")}</p>
-        <p class="auth-links"><a class="linkish" href="/">Back to sign in</a></p>
+      <div class="signin-wrap">
+        <div class="form-card signin-card">
+          <h1>This link is no longer valid</h1>
+          <p class="sub">${esc(data.error || "This setup link is invalid or has expired.")}</p>
+          <p class="auth-links"><a class="linkish" href="/">Back to sign in</a></p>
+        </div>
       </div>
     `, false, false);
     return;
   }
   const reset = data.purpose === "reset";
   shell(`
-    <form class="form-card" id="claim-form">
-      <h1>${reset ? "Set a new password" : "Set your password"}</h1>
-      <p class="sub">Choose a password with at least 10 characters.</p>
-      <label>Email<input name="email" type="email" value="${esc(data.email || "")}" readonly /></label>
-      <label>Password<input name="password" type="password" autocomplete="new-password" minlength="10" required /></label>
-      <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="10" required /></label>
-      <button class="primary" type="submit">${reset ? "Save password" : "Create login"}</button>
-      <p class="sub" id="account-error"></p>
-    </form>
+    <div class="signin-wrap">
+      <form class="form-card signin-card" id="claim-form">
+        <h1>${reset ? "Set a new password" : "Set your password"}</h1>
+        <p class="sub">Choose a password with at least 10 characters.</p>
+        <label>Work email<input name="email" type="email" value="${esc(data.email || "")}" readonly /></label>
+        <label>Password<input name="password" type="password" autocomplete="new-password" minlength="10" required /></label>
+        <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="10" required /></label>
+        <button class="primary signin-submit" type="submit">${reset ? "Save password" : "Create login"}</button>
+        <p class="sub signin-note" id="account-error"></p>
+      </form>
+    </div>
   `, false, false);
   document.getElementById("claim-form").addEventListener("submit", async (event) => {
     event.preventDefault();
