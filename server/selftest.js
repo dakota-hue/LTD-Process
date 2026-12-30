@@ -1278,6 +1278,7 @@ assert(appSource.includes("photo-calendar") && appSource.includes("Sun") && appS
 assert(!appSource.includes("Photos Scheduled?") && appSource.includes('if (step.key === "acq.photos")'), "photos no longer shows Yes/No or Did you ask");
 assert(appSource.includes("deals.map((deal) => dealCard(deal))"), "the acquisitions board renders each deal card with its address header");
 assert(appSource.includes("Schedule open house") && appSource.includes("/api/open-house-availability?days=30&dealId=") && !appSource.includes("calendly.com"), "open house opens Kane's in-app calendar");
+assert(appSource.includes("day.slots.map((slot) =>") && appSource.includes("data-house-slot"), "the open house slot picker shows every hour the availability API returns");
 assert(appSource.includes("Cancel Open House") && appSource.includes("data-house-cancel") && appSource.includes("/open-house/cancel"), "Sent to TC Docs offers Cancel Open House after a booking");
 assert(appSource.includes("Open in REsimpli") && appSource.includes("Syncing to REsimpli...") && appSource.includes("Sync to REsimpli"), "Sent to TC Docs shows REsimpli sync states and a manual sync button");
 assert(!appSource.includes("house-frame") && !appSource.includes("calendly.event_scheduled"), "the Calendly embed is removed");
@@ -1355,8 +1356,7 @@ const bookedTueSlot = houseSlots.find((slot) => slot.date === "2026-12-29" && sl
 const houseDaysBuilt = openHouseDaysFromBusy({
   busy: houseBusy,
   bookedPerDay: { "2026-12-31": 1 },
-  dbBookedPerDay: { "2027-01-05": 3 },
-  dbBookedSlots: bookedTueSlot ? [bookedTueSlot.startIso] : [],
+  dbBookedPerDay: { "2027-01-05": 3, "2026-12-29": 1 },
   now: houseNow,
   days: 30,
 });
@@ -1367,7 +1367,7 @@ const fullHouse = houseDaysBuilt.days.find((day) => day.date === "2027-01-05");
 const wedHouse = houseDaysBuilt.days.find((day) => day.date === "2026-12-30");
 assert(wedHouse && wedHouse.slots.length === 0, "non Tuesday/Thursday days have no open house slots");
 assert(tueHouse && houseBusy[0]?.start && tueHouse.slots.some((slot) => slot.startIso === houseBusy[0].start), "Kane busy blocks do not remove Open House slots");
-assert(tueHouse && bookedTueSlot && !tueHouse.slots.some((slot) => slot.startIso === bookedTueSlot.startIso) && tueHouse.slots.length === 4, "an active LTD Process booking blocks that hour");
+assert(tueHouse && bookedTueSlot && tueHouse.slots.some((slot) => slot.startIso === bookedTueSlot.startIso) && tueHouse.slots.length === 5 && tueHouse.bookedCount === 1, "an active LTD Process booking keeps that same hour available");
 assert(thuHouse?.slots.length === 5 && thuHouse.slots.map((slot) => slot.label).join(",") === houseSlotLabels.join(","), "Dec 31 shows all 5 slots when no Open Houses are booked, even if the mocked bridge returns busy blocks");
 assert(janSevenHouse?.slots.length === 5 && janSevenHouse.slots.map((slot) => slot.label).join(",") === houseSlotLabels.join(","), "Jan 7 shows all 5 slots when no Open Houses are booked, even if the mocked bridge returns busy blocks");
 assert(fullHouse?.isFull && fullHouse.bookedCount === 3 && fullHouse.slots.length === 0, "a day with 3 active open houses is full");
@@ -1378,7 +1378,6 @@ const canceledHouseDays = openHouseDaysFromBusy({
   busy: houseBusy,
   bookedPerDay: {},
   dbBookedPerDay: {},
-  dbBookedSlots: [],
   now: houseNow,
   days: 30,
 });
@@ -1719,11 +1718,117 @@ houseBookedPerDay = { [houseSlot.startIso.slice(0, 10)]: 0 };
 const excludeHouseAvail = await fetch(`${base}/api/open-house-availability?days=30&dealId=${unavailableBody.id}`).then((res) => res.json());
 const excludeHouseDay = (excludeHouseAvail.days || []).find((day) => (day.slots || []).some((slot) => slot.startIso === houseSlot.startIso) || day.bookedCount > 0);
 assert((excludeHouseDay?.bookedCount || 0) >= 1, "database open house bookings count toward the daily max");
-assert(excludeHouseDay && !(excludeHouseDay.slots || []).some((slot) => slot.startIso === houseSlot.startIso), "an active LTD Process booking blocks that hour");
+assert(excludeHouseDay && (excludeHouseDay.slots || []).some((slot) => slot.startIso === houseSlot.startIso) && (excludeHouseDay.slots || []).length === 5, "an active LTD Process booking keeps that same hour available");
 const selfHouseAvail = await fetch(`${base}/api/open-house-availability?days=30&dealId=${otherHouseBody.id}`).then((res) => res.json());
 const selfHouseDay = (selfHouseAvail.days || []).find((day) => day.date === excludeHouseDay?.date);
 assert((selfHouseDay?.bookedCount || 0) < (excludeHouseDay?.bookedCount || 0) || (selfHouseDay?.bookedCount || 0) === 0, "rescheduling excludes the current deal from the daily open house count");
 assert(lastHouseBusyUrl.includes("excludeEventId=evt-house-other"), "open house availability excludes the current deal event");
+
+await fetch(`${base}/api/deals/${otherHouseBody.id}/tasks/${otherHouseBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ clear: true }),
+});
+
+async function createOverlapDeal(street) {
+  const created = await fetch(`${base}/api/deals`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ street, hbsName: "Andrew", purchasePrice: "40000", dateUc: "2026-12-17" }),
+  });
+  return created.json();
+}
+
+const overlapA = await createOverlapDeal("31 Overlap House A");
+const overlapB = await createOverlapDeal("32 Overlap House B");
+const overlapC = await createOverlapDeal("33 Overlap House C");
+const overlapD = await createOverlapDeal("34 Overlap House D");
+const overlapSlot = houseSlot;
+const overlapOtherHour = houseSlotsLive.find((slot) => slot.startIso !== overlapSlot.startIso && etDateFromIso(slot.startIso) === etDateFromIso(overlapSlot.startIso)) || houseSlot2;
+nextHouseBook = { ok: true, eventId: "evt-overlap-a", invited: ["kane@selltoltd.com"] };
+const overlapBookA = await fetch(`${base}/api/deals/${overlapA.id}/tasks/${overlapA.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: overlapSlot.startIso, datetime: overlapSlot.startIso }),
+});
+const overlapBookABody = await overlapBookA.json();
+nextHouseBook = { ok: true, eventId: "evt-overlap-b", invited: ["kane@selltoltd.com"] };
+const overlapBookB = await fetch(`${base}/api/deals/${overlapB.id}/tasks/${overlapB.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: overlapSlot.startIso, datetime: overlapSlot.startIso }),
+});
+const overlapBookBBody = await overlapBookB.json();
+assert(overlapBookA.ok && overlapBookABody.deal.openHouseSlotStartIso === overlapSlot.startIso, "the first deal can book an open house hour");
+assert(overlapBookB.ok && overlapBookBBody.deal.openHouseSlotStartIso === overlapSlot.startIso, "a second deal can book the exact same open house hour");
+const overlapAvailTwo = await fetch(`${base}/api/open-house-availability?days=30&dealId=${overlapC.id}`).then((res) => res.json());
+const overlapDayTwo = (overlapAvailTwo.days || []).find((day) => day.date === etDateFromIso(overlapSlot.startIso));
+assert(overlapDayTwo && overlapDayTwo.bookedCount === 2 && !overlapDayTwo.isFull, "two same-hour open houses count as 2 toward the daily max");
+assert((overlapDayTwo?.slots || []).some((slot) => slot.startIso === overlapSlot.startIso) && (overlapDayTwo?.slots || []).length === 5, "the same hour stays selectable until the day hits 3 open houses");
+nextHouseBook = { ok: true, eventId: "evt-overlap-c", invited: ["kane@selltoltd.com"] };
+const overlapBookC = await fetch(`${base}/api/deals/${overlapC.id}/tasks/${overlapC.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: overlapOtherHour.startIso, datetime: overlapOtherHour.startIso }),
+});
+assert(overlapBookC.ok, "a third open house on the same day can still book");
+const overlapAvailFull = await fetch(`${base}/api/open-house-availability?days=30&dealId=${overlapD.id}`).then((res) => res.json());
+const overlapDayFull = (overlapAvailFull.days || []).find((day) => day.date === etDateFromIso(overlapSlot.startIso));
+assert(overlapDayFull?.isFull && overlapDayFull.bookedCount === 3 && (overlapDayFull.slots || []).length === 0, "a day with 3 open houses is full even when bookings share an hour");
+const overlapBooksBeforeFourth = houseBookCalls.length;
+const overlapBookD = await fetch(`${base}/api/deals/${overlapD.id}/tasks/${overlapD.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: overlapSlot.startIso, datetime: overlapSlot.startIso }),
+});
+const overlapBookDBody = await overlapBookD.json();
+assert(overlapBookD.status === 409 && overlapBookDBody.error === "day_full", "the 4th open house booking that day is blocked");
+assert(houseBookCalls.length === overlapBooksBeforeFourth, "a full open house day does not call the calendar bridge");
+const overlapReschedule = await fetch(`${base}/api/deals/${overlapA.id}/tasks/${overlapA.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: overlapSlot.startIso, datetime: overlapSlot.startIso }),
+});
+assert(overlapReschedule.ok, "a deal can keep or resubmit its own current open house slot");
+nextHouseBook = { ok: true, eventId: "evt-overlap-a-moved", invited: ["kane@selltoltd.com"] };
+const overlapMove = await fetch(`${base}/api/deals/${overlapA.id}/tasks/${overlapA.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: overlapOtherHour.startIso, datetime: overlapOtherHour.startIso }),
+});
+const overlapMoveBody = await overlapMove.json();
+assert(overlapMove.ok && overlapMoveBody.deal.openHouseSlotStartIso === overlapOtherHour.startIso, "a deal can reschedule onto an hour another deal already booked");
+await fetch(`${base}/api/deals/${overlapC.id}/tasks/${overlapC.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ clear: true }),
+});
+const overlapAvailAfterCancel = await fetch(`${base}/api/open-house-availability?days=30&dealId=${overlapD.id}`).then((res) => res.json());
+const overlapDayAfterCancel = (overlapAvailAfterCancel.days || []).find((day) => day.date === etDateFromIso(overlapSlot.startIso));
+assert(overlapDayAfterCancel && overlapDayAfterCancel.bookedCount === 2 && !overlapDayAfterCancel.isFull, "clearing an open house frees the day's count");
+assert((overlapDayAfterCancel?.slots || []).some((slot) => slot.startIso === overlapSlot.startIso), "after a cancel the same hour is selectable again");
+nextHouseBook = { ok: true, eventId: "evt-overlap-d", invited: ["kane@selltoltd.com"] };
+const overlapBookDAfterCancel = await fetch(`${base}/api/deals/${overlapD.id}/tasks/${overlapD.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ openHouseSlotStartIso: overlapSlot.startIso, datetime: overlapSlot.startIso }),
+});
+assert(overlapBookDAfterCancel.ok, "the previously blocked 4th booking succeeds after a cancel frees the day");
+await fetch(`${base}/api/deals/${overlapA.id}/tasks/${overlapA.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ clear: true }),
+});
+await fetch(`${base}/api/deals/${overlapB.id}/tasks/${overlapB.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ clear: true }),
+});
+await fetch(`${base}/api/deals/${overlapD.id}/tasks/${overlapD.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ clear: true }),
+});
 
 await fetch(`${base}/api/deals/${unavailableBody.id}/links`, {
   method: "POST",

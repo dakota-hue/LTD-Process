@@ -31,6 +31,7 @@ import {
 import {
   CALENDAR_UNAVAILABLE as OPEN_HOUSE_CALENDAR_UNAVAILABLE,
   DAY_FULL,
+  MAX_PER_DAY as OPEN_HOUSE_MAX_PER_DAY,
   SLOT_UNAVAILABLE as OPEN_HOUSE_SLOT_UNAVAILABLE,
   bookOpenHouseSlot,
   calendarConfigured as openHouseCalendarConfigured,
@@ -1228,6 +1229,11 @@ async function applyOpenHouseSchedule(deal, previous, gateState, incoming = {}) 
     gateState.asked = "";
     gateState.answer = "yes";
     return gateState;
+  }
+  const bookingDate = etDateFromIso(startIso);
+  const otherBookings = await openHouseDbBookings(deal.id);
+  if (bookingDate && Number(otherBookings.counts[bookingDate] || 0) >= OPEN_HOUSE_MAX_PER_DAY) {
+    throw openHouseConflictError("day_full", DAY_FULL);
   }
   const endIso = new Date(Date.parse(startIso) + 60 * 60 * 1000).toISOString();
   const booked = await bookOpenHouseSlot({

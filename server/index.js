@@ -360,7 +360,6 @@ export async function buildApp() {
       res.json(await openHouseAvailability({
         excludeEventId: deal?.open_house_calendar_event_id || "",
         dbBookedPerDay: dbBookings.counts,
-        dbBookedSlots: dbBookings.slots,
         days,
       }));
     } catch {
