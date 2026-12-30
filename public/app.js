@@ -1,5 +1,5 @@
 const app = document.querySelector("#app");
-const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, arvStatus: null, photoPick: {}, photoLoading: new Set(), housePick: {}, houseLoading: new Set(), openHouse: null, arvCheck: {}, photosCheck: {}, notesCheck: {}, houseCancelConfirm: null, tcFilter: "" };
+const state = { route: { name: "board" }, deals: [], reps: [], filter: "all", rep: "all", deal: null, toast: "", expandedSent: new Set(), boardLoaded: false, arvWarning: null, arvStatus: null, photoPick: {}, photoLoading: new Set(), housePick: {}, houseLoading: new Set(), openHouse: null, arvCheck: {}, photosCheck: {}, notesCheck: {}, houseCancelConfirm: null, tcFilter: "", upload: null };
 const TC_ACTIVE_CATEGORIES = [
   { name: "New Contracts", accent: "#cfe2f3" },
   { name: "Needs photos", accent: "#a4c2f4" },
@@ -152,6 +152,7 @@ function shell(body, share = false, signedIn = true) {
     <main class="wrap">${body}</main>
     ${photoModal()}
     ${openHouseModal()}
+    ${uploadModal()}
   `;
   document.querySelector("#logout")?.addEventListener("click", async () => {
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
@@ -573,6 +574,7 @@ function renderBoard() {
         <h1>${sentView ? "Sent to TC Docs" : "Acquisitions"}</h1>
         <p class="sub">${sentView ? "Deals already pushed to TC. Open a row to review the file." : "Complete the 3 required items on each signed contract before handing off to TC."}</p>
       </div>
+      ${!sentView && state.me ? `<button class="primary" type="button" id="upload-contract">Upload Contract</button>` : ""}
     </div>
     <h2 class="dept">ACQ</h2>
     <span class="dept-bar"></span>
@@ -605,6 +607,7 @@ function renderBoard() {
       toast(error.message);
     }
   });
+  bindUploadContract();
   restoreNotesDrafts(notesDrafts);
   const notesFocused = document.activeElement?.matches?.("textarea[data-notes]");
   const focus = document.getElementById(`deal-${state.highlight}`);
@@ -1103,6 +1106,158 @@ function photoScheduleBlock(deal, step, share) {
     ${photoActions(deal, step, share)}
     ${warning}
   `;
+}
+
+function uploadState() {
+  return state.upload || { open: false, busy: false, draftId: "", fields: {}, warning: "", reps: [], canAssignRep: false, error: "" };
+}
+
+function defaultUploadRep() {
+  const roster = listedReps();
+  const mine = String(state.me?.hbsName || state.me?.repName || "").trim();
+  if (mine && roster.some((name) => name.toLowerCase() === mine.toLowerCase())) {
+    return roster.find((name) => name.toLowerCase() === mine.toLowerCase());
+  }
+  if (state.me?.role !== "manager") return mine;
+  return "";
+}
+
+function uploadModal() {
+  const upload = uploadState();
+  if (!upload.open) return "";
+  const fields = upload.fields || {};
+  const reps = upload.reps?.length ? upload.reps : (upload.canAssignRep ? listedReps() : [fields.acquisitionsRep || defaultUploadRep()].filter(Boolean));
+  const preview = !!upload.draftId;
+  return `
+    <div class="photo-modal upload-modal" role="dialog" aria-modal="true" aria-label="Upload Contract">
+      <div class="photo-dialog upload-dialog">
+        <div class="photo-dialog-head">
+          <strong>Upload Contract</strong>
+          <button class="modal-close" type="button" data-upload-close aria-label="Close">× Close</button>
+        </div>
+        ${upload.error ? `<p class="upload-error">${esc(upload.error)}</p>` : ""}
+        ${preview ? `
+          ${upload.warning ? `<p class="upload-warning">${esc(upload.warning)}</p>` : `<p class="sub">Review the extracted fields, then save the deal.</p>`}
+          <form class="form-card upload-form" id="upload-save">
+            <label>Property Address<input name="propertyAddress" required value="${esc(fields.propertyAddress || "")}" /></label>
+            <label>Acquisitions Rep
+              <select name="acquisitionsRep" ${upload.canAssignRep ? "" : "disabled"}>
+                ${reps.map((rep) => `<option ${rep === fields.acquisitionsRep ? "selected" : ""}>${esc(rep)}</option>`).join("")}
+              </select>
+            </label>
+            <label>Seller Name(s)<input name="sellerName" value="${esc(fields.sellerName || "")}" /></label>
+            <label>Seller Email(s)<input name="sellerEmail" value="${esc(fields.sellerEmail || "")}" /></label>
+            <label>Purchase Price<input name="purchasePrice" inputmode="decimal" value="${esc(fields.purchasePrice || "")}" /></label>
+            <label>Earnest Money<input name="earnestMoney" inputmode="decimal" value="${esc(fields.earnestMoney || "")}" /></label>
+            <label>Closing Timeline (days)<input name="closingTimeline" inputmode="numeric" value="${esc(fields.closingTimeline || "")}" /></label>
+            <label>Due Diligence (days)<input name="dueDiligence" inputmode="numeric" value="${esc(fields.dueDiligence || "")}" /></label>
+            <label>Signed Date<input name="signedDate" type="date" value="${esc(fields.signedDate || etToday())}" /></label>
+            <label>Photos link<input name="photosLink" type="url" placeholder="Optional" value="${esc(fields.photosLink || "")}" /></label>
+            <button class="primary" type="submit" ${upload.busy ? "disabled" : ""}>${upload.busy ? "Saving…" : "Save deal"}</button>
+          </form>
+        ` : `
+          <p class="sub">Drop or choose a signed Purchase Agreement. PDF or photos of each page.</p>
+          <label class="drop upload-drop" id="upload-drop">
+            <input id="upload-files" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,application/pdf,image/jpeg,image/png,image/webp,image/heic" multiple />
+            <span>${upload.busy ? "Reading contract…" : "Drop PDF or photos here, or click to choose"}</span>
+          </label>
+        `}
+      </div>
+    </div>
+  `;
+}
+
+function bindUploadContract() {
+  document.getElementById("upload-contract")?.addEventListener("click", () => {
+    state.upload = { open: true, busy: false, draftId: "", fields: { acquisitionsRep: defaultUploadRep(), signedDate: etToday() }, warning: "", reps: [], canAssignRep: state.me?.role === "manager", error: "" };
+    renderBoard();
+  });
+  document.querySelector("[data-upload-close]")?.addEventListener("click", closeUploadContract);
+  document.querySelector(".upload-modal")?.addEventListener("click", (event) => {
+    if (event.target.classList.contains("upload-modal")) closeUploadContract();
+  });
+  const input = document.getElementById("upload-files");
+  const drop = document.getElementById("upload-drop");
+  input?.addEventListener("change", () => {
+    if (input.files?.length) extractUploadFiles(input.files);
+  });
+  drop?.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    drop.classList.add("drag");
+  });
+  drop?.addEventListener("dragleave", () => drop.classList.remove("drag"));
+  drop?.addEventListener("drop", (event) => {
+    event.preventDefault();
+    drop.classList.remove("drag");
+    if (event.dataTransfer?.files?.length) extractUploadFiles(event.dataTransfer.files);
+  });
+  document.getElementById("upload-save")?.addEventListener("submit", saveUploadedContract);
+}
+
+function closeUploadContract() {
+  state.upload = null;
+  renderBoard();
+}
+
+async function extractUploadFiles(fileList) {
+  const files = [...fileList];
+  state.upload = { ...uploadState(), open: true, busy: true, error: "" };
+  renderBoard();
+  const form = new FormData();
+  files.forEach((file) => form.append("files", file, file.name));
+  try {
+    const { data } = await api("/api/contracts/extract", { method: "POST", body: form });
+    state.upload = {
+      open: true,
+      busy: false,
+      draftId: data.draftId,
+      fields: data.fields || {},
+      warning: data.warning || "",
+      reps: data.reps || [],
+      canAssignRep: !!data.canAssignRep,
+      error: "",
+    };
+    renderBoard();
+  } catch (error) {
+    state.upload = { ...uploadState(), open: true, busy: false, error: error.message };
+    renderBoard();
+  }
+}
+
+async function saveUploadedContract(event) {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  const upload = uploadState();
+  state.upload = { ...upload, busy: true, error: "" };
+  renderBoard();
+  try {
+    const { data } = await api("/api/contracts/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        draftId: upload.draftId,
+        propertyAddress: form.get("propertyAddress"),
+        acquisitionsRep: form.get("acquisitionsRep") || upload.fields.acquisitionsRep,
+        sellerName: form.get("sellerName"),
+        sellerEmail: form.get("sellerEmail"),
+        purchasePrice: form.get("purchasePrice"),
+        earnestMoney: form.get("earnestMoney"),
+        closingTimeline: form.get("closingTimeline"),
+        dueDiligence: form.get("dueDiligence"),
+        signedDate: form.get("signedDate"),
+        photosLink: form.get("photosLink"),
+        contractType: upload.fields.contractType,
+      }),
+    });
+    state.upload = null;
+    await loadBoard();
+    state.highlight = data.deal.id;
+    renderBoard();
+    toast("Contract uploaded");
+  } catch (error) {
+    state.upload = { ...uploadState(), busy: false, error: error.message };
+    renderBoard();
+  }
 }
 
 function photoModal() {
@@ -2107,6 +2262,11 @@ async function boot() {
   window.addEventListener("hashchange", render);
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
+    if (state.upload?.open) {
+      event.preventDefault();
+      closeUploadContract();
+      return;
+    }
     if (state.openHouse?.open || Object.values(state.housePick).some((pick) => pick?.open)) {
       event.preventDefault();
       closeOpenHouseModal();

@@ -2753,6 +2753,245 @@ delete process.env.LTD_UNDERWRITE_MAIL_FAIL;
 process.env.LTD_CAPTURE_MAIL = "1";
 assert(!process.env.SMTP_HOST, "underwrite tests do not use a live SMTP host");
 
+const uploadUi = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+assert(uploadUi.includes("Upload Contract") && uploadUi.includes("/api/contracts/extract") && uploadUi.includes("/api/contracts/upload"), "the Acquisitions client includes the Upload Contract flow");
+
+const unauthExtract = await nativeFetch(`${base}/api/contracts/extract`, { method: "POST" });
+assert(unauthExtract.status === 401, "manual contract upload requires a signed-in account");
+const unauthSave = await nativeFetch(`${base}/api/contracts/upload`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ draftId: "missing", propertyAddress: "1 Hidden St" }),
+});
+assert(unauthSave.status === 401, "saving a manual contract requires a signed-in account");
+
+function contractPdfLines(address) {
+  return buildPdf([
+    "LTD Property Group Purchase Agreement",
+    `Property Address: ${address}`,
+    "Seller Name: Jane Seller",
+    "Seller Email: jane.seller@example.com",
+    "Purchase Price: $185,000",
+    "Earnest Money: $1,500",
+    "Closing Timeline: 21 days",
+    "Due Diligence: 10 days",
+    "Authorized Signer: Andrew",
+    "Signed Date: 12/30/2026",
+  ]);
+}
+
+async function extractFiles(cookieHeader, files) {
+  const form = new FormData();
+  for (const file of files) form.append("files", new Blob([file.buffer], { type: file.type }), file.name);
+  const headers = cookieHeader ? { cookie: cookieHeader } : undefined;
+  const response = await nativeFetch(`${base}/api/contracts/extract`, { method: "POST", headers, body: form });
+  return { response, body: await response.json() };
+}
+
+const pdfExtract = await extractFiles(cookie, [{ buffer: contractPdfLines("61 Upload Pdf Ave"), name: "signed.pdf", type: "application/pdf" }]);
+assert(pdfExtract.response.ok && pdfExtract.body.draftId && pdfExtract.body.method === "text", "a selectable-text PDF extracts through the upload endpoint");
+assert(pdfExtract.body.fields.propertyAddress.includes("61 Upload Pdf Ave") && pdfExtract.body.fields.sellerName === "Jane Seller" && pdfExtract.body.fields.purchasePrice === "185000", "PDF extraction fills the purchase agreement fields");
+assert(pdfExtract.body.fields.earnestMoney === "1500" && pdfExtract.body.fields.closingTimeline === "21" && pdfExtract.body.fields.dueDiligence === "10", "PDF extraction fills earnest money and timeline days");
+
+const pdfSave = await fetch(`${base}/api/contracts/upload`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    draftId: pdfExtract.body.draftId,
+    propertyAddress: pdfExtract.body.fields.propertyAddress,
+    acquisitionsRep: "Andrew",
+    sellerName: pdfExtract.body.fields.sellerName,
+    sellerEmail: pdfExtract.body.fields.sellerEmail,
+    purchasePrice: pdfExtract.body.fields.purchasePrice,
+    earnestMoney: pdfExtract.body.fields.earnestMoney,
+    closingTimeline: pdfExtract.body.fields.closingTimeline,
+    dueDiligence: pdfExtract.body.fields.dueDiligence,
+    signedDate: pdfExtract.body.fields.signedDate,
+    photosLink: "https://photos.example.com/upload-pdf",
+  }),
+});
+const pdfSaveBody = await pdfSave.json();
+assert(pdfSave.status === 201 && pdfSaveBody.deal.address.includes("61 Upload Pdf Ave") && pdfSaveBody.deal.rep === "Andrew", "saving an uploaded PDF creates an acquisitions deal");
+assert(pdfSaveBody.deal.signedContract?.name === "61 Upload Pdf Ave, Fort Wayne, IN 46802 Signed Contract.pdf" || String(pdfSaveBody.deal.signedContract?.name || "").includes("Signed Contract.pdf"), "the uploaded PDF is stored as the signed contract");
+assert(String(pdfSaveBody.rep_link || "").startsWith("/task/") && String(pdfSaveBody.deal.repToken || "").length >= 32, "a manual upload creates a unique deal ID and rep checklist link");
+assert(pdfSaveBody.deal.photosUrl === "https://photos.example.com/upload-pdf", "an optional photos link can be saved with the uploaded contract");
+assert(pdfSaveBody.deal.steps?.length === 3 && pdfSaveBody.deal.steps.some((step) => step.key === "acq.arv"), "a manual upload uses the same 3-step acquisitions checklist");
+
+const repeatExtract = await extractFiles(cookie, [{ buffer: contractPdfLines("61 Upload Pdf Ave"), name: "repeat.pdf", type: "application/pdf" }]);
+const repeatSave = await fetch(`${base}/api/contracts/upload`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    draftId: repeatExtract.body.draftId,
+    propertyAddress: "61 Upload Pdf Ave",
+    acquisitionsRep: "Andrew",
+    sellerName: "Test Seller",
+  }),
+});
+assert(repeatSave.status === 201, "repeat addresses and test names are accepted for manual uploads");
+
+const blankExtract = await extractFiles(cookie, [{ buffer: buildPdf(["Scanned page", "no labels"]), name: "blank.pdf", type: "application/pdf" }]);
+assert(blankExtract.response.ok && blankExtract.body.incomplete && /blank field/i.test(blankExtract.body.warning || ""), "incomplete extraction still returns an editable preview");
+const blankSaveMissing = await fetch(`${base}/api/contracts/upload`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ draftId: blankExtract.body.draftId, acquisitionsRep: "Andrew" }),
+});
+assert(blankSaveMissing.status === 400, "property address is required before a manual deal is created");
+
+let photoPng;
+let photoPng2;
+try {
+  const { createCanvas, GlobalFonts } = await import("@napi-rs/canvas");
+  const { PNG } = await import("pngjs");
+  const jpeg = (await import("jpeg-js")).default;
+  GlobalFonts.registerFromPath("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "LibSans");
+  const draw = (lines) => {
+    const canvas = createCanvas(1200, 820);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, 1200, 820);
+    ctx.fillStyle = "#111";
+    ctx.font = "32px LibSans";
+    lines.forEach((line, index) => ctx.fillText(line, 40, 60 + index * 68));
+    return canvas.toBuffer("image/png");
+  };
+  const canvasToJpeg = (pngBuffer) => {
+    const image = PNG.sync.read(pngBuffer);
+    return jpeg.encode({ data: image.data, width: image.width, height: image.height }, 86).data;
+  };
+  photoPng = draw([
+    "LTD PROPERTY GROUP PURCHASE AGREEMENT",
+    "Property Address: 62 Upload Photo Ln",
+    "Seller Name: Pat Seller",
+    "Seller Email: pat.seller@example.com",
+    "Purchase Price: $175,000",
+    "Earnest Money: $1,000",
+    "Closing Timeline: 14 days",
+    "Due Diligence: 7 days",
+    "Authorized Signer: Andrew",
+    "Signed Date: 12/30/2026",
+  ]);
+  photoPng2 = draw(["Page 2", "Additional terms: sold as-is"]);
+  photoPng2 = canvasToJpeg(photoPng2);
+} catch (error) {
+  console.error("Photo fixture render failed", error);
+}
+assert(!!photoPng, "a contract photo fixture can be rendered for upload testing");
+const photoExtract = await extractFiles(cookie, [
+  { buffer: photoPng, name: "page-1.png", type: "image/png" },
+  { buffer: photoPng2, name: "page-2.jpg", type: "image/jpeg" },
+]);
+assert(photoExtract.response.ok && photoExtract.body.sourceKind === "photos" && photoExtract.body.draftId, "multiple page photos are accepted and packaged for extraction");
+assert(photoExtract.body.fields.propertyAddress.includes("62 Upload Photo") || photoExtract.body.incomplete, "photo extraction prefills detected fields or leaves them editable");
+const photoSave = await fetch(`${base}/api/contracts/upload`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    draftId: photoExtract.body.draftId,
+    propertyAddress: photoExtract.body.fields.propertyAddress || "62 Upload Photo Ln",
+    acquisitionsRep: "Kane",
+    sellerName: photoExtract.body.fields.sellerName || "Pat Seller",
+    sellerEmail: photoExtract.body.fields.sellerEmail || "pat.seller@example.com",
+    purchasePrice: photoExtract.body.fields.purchasePrice || "175000",
+    earnestMoney: photoExtract.body.fields.earnestMoney || "1000",
+    closingTimeline: photoExtract.body.fields.closingTimeline || "14",
+    dueDiligence: photoExtract.body.fields.dueDiligence || "7",
+    signedDate: photoExtract.body.fields.signedDate || "2026-12-30",
+  }),
+});
+const photoSaveBody = await photoSave.json();
+assert(photoSave.status === 201 && photoSaveBody.deal.rep === "Kane", "a manager can save a photo upload for a roster rep");
+assert(String(photoSaveBody.deal.signedContract?.name || "") === "62 Upload Photo Ln Signed Contract.pdf" || String(photoSaveBody.deal.signedContract?.name || "").includes("Signed Contract.pdf"), "photo uploads are stored as a signed contract PDF");
+const photoFile = await fetch(`${base}${photoSaveBody.deal.signedContract.url}`);
+const photoBytes = Buffer.from(await photoFile.arrayBuffer());
+assert(photoFile.ok && photoBytes.subarray(0, 4).toString() === "%PDF", "the stored photo contract downloads as a PDF");
+
+const andrewPdf = await extractFiles(andrewCookie, [{ buffer: contractPdfLines("63 Andrew Upload St"), name: "andrew.pdf", type: "application/pdf" }]);
+assert(andrewPdf.response.ok && andrewPdf.body.canAssignRep === false && andrewPdf.body.fields.acquisitionsRep === "Andrew", "a signed-in rep defaults the upload to their own roster name");
+const andrewAssignOther = await asUser(andrewCookie, "/api/contracts/upload", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    draftId: andrewPdf.body.draftId,
+    propertyAddress: "63 Andrew Upload St",
+    acquisitionsRep: "Kane",
+    sellerName: "Jane Seller",
+  }),
+});
+assert(andrewAssignOther.status === 403, "a rep cannot assign a manual upload outside their access");
+const andrewSave = await asUser(andrewCookie, "/api/contracts/upload", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    draftId: andrewPdf.body.draftId,
+    propertyAddress: "63 Andrew Upload St",
+    acquisitionsRep: "Andrew",
+    sellerName: "Jane Seller",
+  }),
+});
+const andrewSaveBody = await andrewSave.json();
+assert(andrewSave.status === 201 && andrewSaveBody.deal.rep === "Andrew", "a rep can create a deal from their own uploaded contract");
+
+const retiredExtract = await extractFiles(cookie, [{ buffer: contractPdfLines("64 Retired Upload St"), name: "retired.pdf", type: "application/pdf" }]);
+const retiredSave = await fetch(`${base}/api/contracts/upload`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    draftId: retiredExtract.body.draftId,
+    propertyAddress: "64 Retired Upload St",
+    acquisitionsRep: "Ryan",
+  }),
+});
+assert(retiredSave.status === 400, "retired reps stay excluded from manual contract assignment");
+
+const intakeStill = await nativeFetch(`${base}/api/intake/signed-contract`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ property_address: "65 Intake Still St", acquisitions_rep: "Andrew", docusign_envelope_id: "ENV-STILL-1" }),
+});
+assert(intakeStill.status === 401, "AutoDoc intake still requires its own key after manual upload is added");
+
+process.env.RESIMPLI_SYNC_WEBHOOK_URL = "https://resimpli-sync.test/webhook";
+process.env.RESIMPLI_SYNC_WEBHOOK_SECRET = "resimpli-test-secret";
+const uploadWebhookCalls = [];
+const beforeUploadWebhookFetch = globalThis.fetch;
+globalThis.fetch = async (url, options = {}) => {
+  const target = String(url);
+  if (target.startsWith("https://resimpli-sync.test/webhook")) {
+    uploadWebhookCalls.push(JSON.parse(String(options.body || "{}")));
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  return beforeUploadWebhookFetch(url, options);
+};
+await fetch(`${base}/api/deals/${pdfSaveBody.deal.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    arvSheetUrl: "https://docs.google.com/spreadsheets/d/upload-pdf-arv",
+    photosUrl: "https://photos.example.com/upload-pdf",
+  }),
+});
+await answerArvUnderwritten(pdfSaveBody.deal, "yes");
+await fetch(`${base}/api/deals/${pdfSaveBody.deal.id}/tasks/${pdfSaveBody.deal.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ asked: "yes" }),
+});
+const uploadPush = await fetch(`${base}/api/deals/${pdfSaveBody.deal.id}/sent`, { method: "POST" });
+const uploadPushBody = await uploadPush.json();
+assert(uploadPush.ok && uploadPushBody.sent, "a manually uploaded deal can be pushed to TC");
+assert(await waitFor(() => uploadWebhookCalls.some((call) => call.dealId === String(pdfSaveBody.deal.id))), "Push to TC posts the mocked REsimpli webhook for a manual upload");
+const uploadCall = uploadWebhookCalls.find((call) => call.dealId === String(pdfSaveBody.deal.id));
+assert(uploadCall.contractDownloadUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${pdfSaveBody.deal.id}/contract`, "the mocked REsimpli webhook includes the uploaded contract PDF URL");
+assert(!process.env.SMTP_HOST, "manual upload Push to TC tests do not use a live SMTP host");
+globalThis.fetch = beforeUploadWebhookFetch;
+delete process.env.RESIMPLI_SYNC_WEBHOOK_URL;
+delete process.env.RESIMPLI_SYNC_WEBHOOK_SECRET;
+
+const { stopOcrWorker } = await import("./contract-extract.js");
+await stopOcrWorker();
+
 server.close();
 if (failed) {
   console.error(`${failed} failed`);

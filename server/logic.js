@@ -1954,6 +1954,44 @@ export async function importSignedContract(input, pdf) {
   return { deal: await acqView(created.id), rep_link: `/task/${created.repToken}`, created: true };
 }
 
+export async function importManualContract(input, pdf, actor) {
+  const address = String(input.property_address || input.propertyAddress || "").trim();
+  if (!address) throw httpError(400, "Property address is required.");
+  const requested = String(input.acquisitions_rep || input.acquisitionsRep || input.hbsName || "").trim();
+  const roster = await listReps();
+  const actorRep = actorRepName(actor);
+  let rep = requested;
+  if (actor?.role !== "manager") {
+    const own = roster.find((name) => name.toLowerCase() === actorRep.toLowerCase()) || actorRep;
+    if (!own) throw httpError(403, "You can only upload a contract for deals assigned to you.");
+    if (requested && requested.toLowerCase() !== own.toLowerCase()) {
+      throw httpError(403, "You can only upload a contract for deals assigned to you.");
+    }
+    rep = own;
+  }
+  if (!rep) throw httpError(400, "Choose the acquisitions rep.");
+  if (!roster.some((name) => name.toLowerCase() === rep.toLowerCase())) {
+    throw httpError(400, "Choose an active acquisitions rep.");
+  }
+  const signed = isoDate(input.signed_date || input.signedDate) || todayISO();
+  const envelope = `MANUAL-${crypto.randomUUID()}`;
+  const created = await importSignedContract({
+    ...input,
+    property_address: address,
+    acquisitions_rep: rep,
+    signed_date: signed,
+    docusign_envelope_id: envelope,
+    rep_source: "Manual",
+    contract_type: input.contract_type || input.contractType || "Purchase Agreement",
+  }, pdf);
+  const photos = String(input.photos_link || input.photosLink || input.photosUrl || "").trim();
+  if (photos) {
+    await saveDealLinks(created.deal.id, { photosUrl: photos }, actor);
+    created.deal = await acqView(created.deal.id);
+  }
+  return created;
+}
+
 function publicOpenHouseCancelView(deal) {
   const canceled = !!deal.open_house_canceled_at && !deal.open_house_calendar_event_id;
   const slot = deal.open_house_slot_start_iso || deal.open_house_canceled_slot_start_iso || "";

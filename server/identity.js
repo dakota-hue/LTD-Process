@@ -15,5 +15,7 @@ export function publicActor(actor) {
     source: actor.source || "signed-in",
     canEditWorkflow: actor.role === "manager",
     canOverride: actor.role === "manager",
+    hbsName: actor.hbs_name || "",
+    repName: actor.hbs_name || actor.name || "",
   };
 }
