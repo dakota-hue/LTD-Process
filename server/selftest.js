@@ -1267,10 +1267,11 @@ assert(!appSource.includes("Resend TC Email") && !appSource.includes("data-resen
 assert(appSource.includes("handoff email sent to ${status.to}") && !appSource.includes("dakota@selltoltd.com") && !appSource.includes("sent to Dakota"), "Push to TC confirmation uses the actual handoff recipient");
 assert(!appSource.includes("Create manager account") && !appSource.includes("setupCode"), "the desk shows only the normal sign-in page");
 assert(appSource.includes("const formEl = event.currentTarget") && appSource.includes("if (formEl.isConnected) formEl.reset()") && !appSource.includes("event.currentTarget.reset()"), "Team Accounts resets the captured form after the save finishes");
-assert(!appSource.includes("Create your LTD Process login") && !appSource.includes("/setup`,") && appSource.includes("First time here? Set up password") && appSource.includes("Send setup link") && appSource.includes("Forgot Password"), "the desk offers emailed first-time setup and password reset");
+assert(!appSource.includes("Create your LTD Process login") && !appSource.includes("/setup`,") && appSource.includes("First time here?") && appSource.includes("Create your login") && appSource.includes("Send setup link") && appSource.includes("Forgot password?"), "the desk offers emailed first-time setup and password reset");
 assert(appSource.includes("This deal link cannot create a password") && appSource.includes("Set up password to open this checklist"), "a first-time deal link asks for an emailed setup link");
-assert(appSource.includes("Email me a 1-click sign-in link") && appSource.includes("/api/auth/magic-link"), "the sign-in screen offers a 1-click sign-in link");
-assert(appSource.includes("For @selltoltd.com team members only"), "the sign-in screen says it is for @selltoltd.com team members only");
+assert(appSource.includes("Continue with Gmail link") && appSource.includes("/api/auth/magic-link") && !appSource.includes("Email me a 1-click sign-in link"), "the sign-in screen offers a 1-click Gmail sign-in link");
+assert(appSource.includes("Sign in to LTD Process") && appSource.includes("For LTD team members. Use your @selltoltd.com email.") && appSource.includes("you@selltoltd.com") && appSource.includes("/brand/white-ltd-logo.png") && !appSource.includes("LTD-box.png"), "the sign-in screen says it is for @selltoltd.com team members");
+assert(!appSource.includes("home-setup-form") && !appSource.includes("setup-card"), "the old separate first-time setup card is gone");
 assert(!/sign up|create an account|register/i.test(appSource), "the desk has no open sign-up option");
 assert(!appSource.includes("Sign in with Google") && !appSource.includes("/api/auth/google"), "Google OAuth UI is removed from the sign-in screen");
 assert(!/publish review|security review|checklist-link password/i.test(appSource), "UI copy does not mention a review");
