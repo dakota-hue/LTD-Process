@@ -2754,7 +2754,11 @@ process.env.LTD_CAPTURE_MAIL = "1";
 assert(!process.env.SMTP_HOST, "underwrite tests do not use a live SMTP host");
 
 const uploadUi = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-assert(uploadUi.includes("Upload Contract") && uploadUi.includes("/api/contracts/extract") && uploadUi.includes("/api/contracts/upload"), "the Acquisitions client includes the Upload Contract flow");
+assert(uploadUi.includes("Upload / Scan Contract") && uploadUi.includes("/api/contracts/extract") && uploadUi.includes("/api/contracts/upload"), "the Acquisitions client includes the Upload Contract flow");
+assert(uploadUi.includes("Scan with Phone") && uploadUi.includes("Upload File") && uploadUi.includes("Finish Scan & Fill Details"), "the upload modal offers Scan with Phone and Upload File");
+assert(uploadUi.includes('capture="environment"') && uploadUi.includes('accept="image/*"') && uploadUi.includes("getUserMedia") && uploadUi.includes('facingMode: { ideal: "environment" }'), "scan opens the rear camera and keeps a native capture fallback");
+assert(uploadUi.includes("Scan Next Page") && uploadUi.includes("data-scan-remove") && uploadUi.includes("data-scan-retake") && uploadUi.includes("data-scan-up") && uploadUi.includes("data-scan-down"), "scan pages can be rescanned, removed, and reordered");
+assert(uploadUi.includes("Camera permission was denied or the live camera is unavailable"), "denied camera permission falls back to the native phone capture input");
 
 const unauthExtract = await nativeFetch(`${base}/api/contracts/extract`, { method: "POST" });
 assert(unauthExtract.status === 401, "manual contract upload requires a signed-in account");
@@ -2906,6 +2910,31 @@ assert(String(photoSaveBody.deal.signedContract?.name || "") === "62 Upload Phot
 const photoFile = await fetch(`${base}${photoSaveBody.deal.signedContract.url}`);
 const photoBytes = Buffer.from(await photoFile.arrayBuffer());
 assert(photoFile.ok && photoBytes.subarray(0, 4).toString() === "%PDF", "the stored photo contract downloads as a PDF");
+
+const scanPage1 = photoPng;
+const scanJpeg = photoPng2;
+const scanExtract = await extractFiles(cookie, [
+  { buffer: scanPage1, name: "scan-page-1.jpg", type: "image/jpeg" },
+  { buffer: scanJpeg, name: "scan-page-2.jpg", type: "image/jpeg" },
+  { buffer: scanJpeg, name: "scan-page-3.jpg", type: "image/jpeg" },
+  { buffer: scanJpeg, name: "scan-page-4.jpg", type: "image/jpeg" },
+]);
+assert(scanExtract.response.ok && scanExtract.body.sourceKind === "photos" && scanExtract.body.draftId, "a multi-page phone scan is packaged through the same photo PDF pipeline");
+const scanSave = await fetch(`${base}/api/contracts/upload`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    draftId: scanExtract.body.draftId,
+    propertyAddress: scanExtract.body.fields.propertyAddress || "66 Scan Kitchen Table",
+    acquisitionsRep: "Andrew",
+    sellerName: scanExtract.body.fields.sellerName || "Scan Seller",
+  }),
+});
+const scanSaveBody = await scanSave.json();
+assert(scanSave.status === 201 && String(scanSaveBody.deal.signedContract?.name || "").includes("Signed Contract.pdf"), "finishing a scan creates a deal with a signed-contract PDF");
+const scanFile = await fetch(`${base}${scanSaveBody.deal.signedContract.url}`);
+const scanBytes = Buffer.from(await scanFile.arrayBuffer());
+assert(scanFile.ok && scanBytes.subarray(0, 4).toString() === "%PDF", "the stored scan downloads as a PDF");
 
 const andrewPdf = await extractFiles(andrewCookie, [{ buffer: contractPdfLines("63 Andrew Upload St"), name: "andrew.pdf", type: "application/pdf" }]);
 assert(andrewPdf.response.ok && andrewPdf.body.canAssignRep === false && andrewPdf.body.fields.acquisitionsRep === "Andrew", "a signed-in rep defaults the upload to their own roster name");
