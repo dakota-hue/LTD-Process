@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { one, run } from "./db.js";
 import { dealByRepToken, emailForRep, httpError } from "./logic.js";
-import { HBS_EMAIL, RETIRED_REPS, UNLISTED_REPS, isDeskManagerEmail } from "./fields.js";
+import { HBS_EMAIL, RETIRED_REPS, UNLISTED_REPS, isDeskManagerEmail, isSellToLtdEmail } from "./fields.js";
 
 const COOKIE = "ltd_session";
 const WEEK = 14 * 24 * 60 * 60;
@@ -47,6 +47,21 @@ function cleanEmail(value) {
   return String(value || "").trim().toLowerCase();
 }
 
+const DOMAIN_ONLY = "Only active @selltoltd.com team accounts can sign in.";
+
+function requireSellToLtdEmail(email) {
+  const clean = cleanEmail(email);
+  if (!isSellToLtdEmail(clean)) throw httpError(400, DOMAIN_ONLY);
+  return clean;
+}
+
+function retiredAccount(user) {
+  const email = cleanEmail(user?.email);
+  const name = String(user?.hbs_name || user?.name || "").trim().toLowerCase();
+  if (RETIRED_REPS.some((rep) => String(rep.email || "").toLowerCase() === email || rep.name.toLowerCase() === name)) return true;
+  return UNLISTED_REPS.some((rep) => rep.toLowerCase() === name);
+}
+
 function requirePassword(password) {
   const text = String(password || "");
   if (text.length < 10) throw httpError(400, "Use a password of at least 10 characters.");
@@ -55,8 +70,7 @@ function requirePassword(password) {
 
 export async function createFirstManager({ name, email, password }) {
   if (await passwordAccountCount()) throw httpError(409, "The manager account is already set up.");
-  const clean = cleanEmail(email);
-  if (!clean || !clean.includes("@")) throw httpError(400, "Enter an email address.");
+  const clean = requireSellToLtdEmail(email);
   const secret = hashPassword(requirePassword(password));
   const display = String(name || "").trim() || clean;
   const existing = await one("SELECT id FROM users WHERE lower(email) = ?", [clean]);
@@ -76,8 +90,8 @@ export async function createFirstManager({ name, email, password }) {
 
 export async function addTeamAccount(actor, { name, email, password, role }) {
   if (actor?.role !== "manager") throw httpError(403, "Only a manager can add an account.");
-  const clean = cleanEmail(email);
-  if (!clean || !clean.includes("@")) throw httpError(400, "Enter an email address.");
+  const clean = requireSellToLtdEmail(email);
+  if (retiredAccount({ email: clean, name })) throw httpError(400, DOMAIN_ONLY);
   const found = await one("SELECT id FROM users WHERE lower(email) = ?", [clean]);
   if (found) throw httpError(409, "That email already has an account.");
   const secret = hashPassword(requirePassword(password));
@@ -142,10 +156,7 @@ export async function actorFromCookie(req) {
     [Number(payload.uid)],
   );
   if (!user) return null;
-  const email = String(user.email || "").trim().toLowerCase();
-  const name = String(user.hbs_name || user.name || "").trim().toLowerCase();
-  if (RETIRED_REPS.some((rep) => String(rep.email || "").toLowerCase() === email || rep.name.toLowerCase() === name)) return null;
-  if (UNLISTED_REPS.some((rep) => rep.toLowerCase() === name)) return null;
+  if (!isSellToLtdEmail(user.email) || retiredAccount(user)) return null;
   return { ...user, source: "account" };
 }
 
@@ -159,8 +170,9 @@ export async function setSession(res, userId) {
 export async function startAccountSession(req, res) {
   if (!await allowRate(`login:${clientKey(req)}`, 8)) throw httpError(429, "Too many attempts. Wait a few minutes.");
   const email = cleanEmail(req.body?.email);
+  if (!isSellToLtdEmail(email)) throw httpError(400, DOMAIN_ONLY);
   const user = email ? await one("SELECT * FROM users WHERE lower(email) = ?", [email]) : null;
-  if (!user || !passwordMatches(req.body?.password, user.password_salt, user.password_hash)) {
+  if (!user || retiredAccount(user) || !passwordMatches(req.body?.password, user.password_salt, user.password_hash)) {
     throw httpError(401, "Email or password is not right.");
   }
   await setSession(res, user.id);
@@ -284,9 +296,10 @@ async function userByEmail(email) {
 
 export async function knownRepIdentity(email) {
   const clean = cleanEmail(email);
-  if (!clean.includes("@")) return null;
+  if (!isSellToLtdEmail(clean)) return null;
   const user = await userByEmail(clean);
   if (user) {
+    if (retiredAccount(user)) return null;
     return {
       email: clean,
       name: String(user.name || "").trim() || clean,
@@ -314,7 +327,7 @@ export async function knownRepIdentity(email) {
 }
 
 async function saveRepPassword({ name, email, hbsName, password, allowReset }) {
-  const clean = cleanEmail(email);
+  const clean = requireSellToLtdEmail(email);
   const secret = hashPassword(requirePassword(password));
   const display = String(name || "").trim() || clean;
   const existing = await userByEmail(clean);
@@ -377,11 +390,15 @@ export async function requestAuthLink(req) {
   const purpose = req.body?.purpose === "reset" ? "reset" : "setup";
   const generic = purpose === "reset" ? GENERIC_RESET : GENERIC_SETUP;
   const email = cleanEmail(req.body?.email);
+  if (email && !isSellToLtdEmail(email)) throw httpError(400, DOMAIN_ONLY);
   if (email) {
     const emailKey = `auth-link-email:${createHash("sha256").update(email).digest("hex")}`;
     if (!await allowRate(emailKey, 3)) throw httpError(429, "Too many attempts. Wait a few minutes.");
   }
   const identity = email ? await knownRepIdentity(email) : null;
+  if (identity && retiredAccount(identity)) {
+    return { ok: true, message: generic };
+  }
   if (identity) {
     const sendPurpose = purpose === "reset" && identity.hasPassword
       ? "reset"
@@ -422,7 +439,9 @@ function tokenIsOpen(row) {
 export async function peekAuthLink(token) {
   const row = await authTokenRow(token);
   if (!tokenIsOpen(row)) throw httpError(404, "This setup link is invalid or has expired.");
+  if (!isSellToLtdEmail(row.email)) throw httpError(404, "This setup link is invalid or has expired.");
   const identity = await knownRepIdentity(row.email);
+  if (!identity) throw httpError(404, "This setup link is invalid or has expired.");
   return {
     ok: true,
     purpose: row.purpose === "reset" ? "reset" : "setup",
@@ -435,6 +454,7 @@ export async function claimAuthLink(req, res) {
   if (!await allowRate(`auth-claim:${clientKey(req)}`, 8)) throw httpError(429, "Too many attempts. Wait a few minutes.");
   const row = await authTokenRow(req.body?.token);
   if (!tokenIsOpen(row)) throw httpError(404, "This setup link is invalid or has expired.");
+  if (!isSellToLtdEmail(row.email)) throw httpError(404, "This setup link is invalid or has expired.");
   const identity = await knownRepIdentity(row.email);
   if (!identity) throw httpError(404, "This setup link is invalid or has expired.");
   const password = requireMatchingPassword(req.body?.password, req.body?.confirm ?? req.body?.passwordConfirm);

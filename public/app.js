@@ -2168,7 +2168,7 @@ async function renderLock(prefillEmail = "") {
     <div class="center">
       <form class="form-card" id="account-form">
         <h1>Sign in</h1>
-        <p class="sub">Sign in with your email and password, or request a 1-click sign-in link.</p>
+        <p class="sub">For @selltoltd.com team members only. Sign in with your email and password, or request a 1-click sign-in link.</p>
         <label>Email<input name="email" type="email" autocomplete="username" required /></label>
         <label>Password<input name="password" type="password" autocomplete="current-password" required /></label>
         <button class="primary" type="submit">Sign in</button>
@@ -2180,7 +2180,7 @@ async function renderLock(prefillEmail = "") {
       </form>
       <form class="form-card setup-card" id="home-setup-form">
         <h2>First time here? Set up password</h2>
-        <p class="sub">Enter your team email and we will send a one-time setup link. Open that email to create your password.</p>
+        <p class="sub">For @selltoltd.com team members only. Enter your team email and we will send a one-time setup link. Open that email to create your password.</p>
         <label>Team email<input name="email" type="email" autocomplete="username" required /></label>
         <button class="primary" type="submit">Send setup link</button>
         <p class="sub" id="home-setup-error"></p>
@@ -2214,7 +2214,7 @@ function renderRequestLink(purpose) {
   shell(`
     <form class="form-card" id="request-form">
       <h1>${reset ? "Reset your password" : "Set up your login"}</h1>
-      <p class="sub">${reset ? "Enter your team email and we will send a one-time reset link." : "Enter your team email and we will send a one-time setup link."}</p>
+      <p class="sub">${reset ? "For @selltoltd.com team members only. Enter your team email and we will send a one-time reset link." : "For @selltoltd.com team members only. Enter your team email and we will send a one-time setup link."}</p>
       <label>Email<input name="email" type="email" autocomplete="username" required /></label>
       <button class="primary" type="submit">${reset ? "Send reset link" : "Send setup link"}</button>
       <p class="auth-links"><button class="linkish" type="button" id="back-signin">Back to sign in</button></p>
@@ -2246,7 +2246,7 @@ async function renderTaskSetup(status) {
   shell(`
     <form class="form-card" id="task-setup-form">
       <h1>Set up password to open this checklist</h1>
-      <p class="sub">This deal link cannot create a password. Enter your team email and we will send a one-time setup link. After you have a password, sign in here.</p>
+      <p class="sub">For @selltoltd.com team members only. This deal link cannot create a password. Enter your team email and we will send a one-time setup link. After you have a password, sign in here.</p>
       <label>Team email<input name="email" type="email" autocomplete="username" value="${esc(status.email || "")}" required /></label>
       <button class="primary" type="submit">Send setup link</button>
       <button class="ghost" type="button" id="magic-link">Email me a 1-click sign-in link</button>

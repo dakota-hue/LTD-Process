@@ -133,6 +133,16 @@ export function isDeskManagerEmail(email) {
   return DESK_MANAGER_EMAILS.includes(String(email || "").trim().toLowerCase());
 }
 
+export function isSellToLtdEmail(email) {
+  const clean = String(email || "").trim().toLowerCase();
+  const at = clean.lastIndexOf("@");
+  if (at <= 0 || at !== clean.indexOf("@") || at === clean.length - 1) return false;
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  if (!local || /\s/.test(local) || local.includes("@")) return false;
+  return domain === "selltoltd.com";
+}
+
 export const TC_EMAIL = {
   Derek: "derek@selltoltd.com",
   Zach: "zach@selltoltd.com",
