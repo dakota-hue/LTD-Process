@@ -76,12 +76,38 @@ import { CALENDAR_UNAVAILABLE, nathanAvailability } from "./nathan-calendar.js";
 import { CALENDAR_UNAVAILABLE as OPEN_HOUSE_CALENDAR_UNAVAILABLE, openHouseAvailability } from "./kane-calendar.js";
 import { renderOpenHouseCancelPage } from "./open-house-cancel-page.js";
 import { applyResimpliCallback, listPendingResimpliDeals, queueResimpliSync, startResimpliRetryLoop, storedSignedContract } from "./resimpli-sync.js";
+import { extractUploadedContract, saveUploadedContract } from "./contract-upload.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 8 * 1024 * 1024, files: 1 },
 });
+const contractUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024, files: 12 },
+});
+function acceptContractFiles(req, res, next) {
+  contractUpload.array("files", 12)(req, res, (error) => {
+    if (error) {
+      const message = error.code === "LIMIT_FILE_SIZE"
+        ? "Each file must be 8 MB or smaller."
+        : error.code === "LIMIT_FILE_COUNT"
+          ? "Upload 12 pages or fewer."
+          : "Upload a PDF or photos of the signed Purchase Agreement.";
+      res.status(400).json({ error: message });
+      return;
+    }
+    const key = String(req.actor?.id || req.ip || "anon");
+    allowRate(`contract-upload:${key}`, 8).then((allowed) => {
+      if (!allowed) {
+        res.status(429).json({ error: "Too many uploads. Wait a few minutes and try again." });
+        return;
+      }
+      next();
+    }).catch(next);
+  });
+}
 function acceptFile(req, res, next) {
   upload.array("files", 1)(req, res, (error) => {
     if (error) {
@@ -373,6 +399,33 @@ export async function buildApp() {
   app.get("/api/deals/:id", asyncRoute(async (req, res) => {
     await requireDealAccess(req.actor, Number(req.params.id));
     res.json(await acqView(Number(req.params.id)));
+  }));
+  app.post("/api/contracts/extract", acceptContractFiles, asyncRoute(async (req, res) => {
+    const result = await extractUploadedContract(req.files || [], req.actor);
+    res.json(result);
+  }));
+  app.post("/api/contracts/upload", asyncRoute(async (req, res) => {
+    const result = await saveUploadedContract(req.actor, req.body || {});
+    let repEmailSent = false;
+    let repEmailError = "";
+    if (result.created) {
+      broadcast();
+      try {
+        const { sendRepReadyEmail } = await import("./handoff-email.js");
+        const email = await sendRepReadyEmail(result.deal.id);
+        repEmailSent = !!email.sent;
+        if (!email.sent) repEmailError = email.reason || "The rep email could not be sent.";
+      } catch (error) {
+        console.error("Rep ready email failed", error);
+        repEmailError = String(error?.message || "The rep email could not be sent.");
+      }
+    }
+    res.status(201).json({
+      deal: result.deal,
+      rep_link: result.rep_link,
+      rep_email_sent: repEmailSent,
+      ...(repEmailError ? { rep_email_error: repEmailError } : {}),
+    });
   }));
   app.post("/api/intake/signed-contract", asyncRoute(async (req, res) => {
     await requireIntakeKey(req);
