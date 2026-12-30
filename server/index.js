@@ -30,10 +30,9 @@ import {
   taskLoginStatus,
 } from "./access.js";
 import {
-  finishGoogleSignIn,
-  googleAuthStatus,
-  startGoogleSignIn,
-} from "./google-auth.js";
+  consumeMagicLink,
+  requestMagicLink,
+} from "./magic-link.js";
 import { CATEGORIES, PROFILE_FIELDS, SECTIONS } from "./fields.js";
 import { HBS } from "./fields.js";
 import {
@@ -339,16 +338,12 @@ export async function buildApp() {
     res.json({ ok: true });
   });
 
-  app.get("/api/auth/google/status", (_req, res) => {
-    res.json(googleAuthStatus());
-  });
-
-  app.get("/api/auth/google", asyncRoute(async (req, res) => {
-    await startGoogleSignIn(req, res);
+  app.post("/api/auth/magic-link", asyncRoute(async (req, res) => {
+    res.json(await requestMagicLink(req));
   }));
 
-  app.get("/api/auth/google/callback", asyncRoute(async (req, res) => {
-    await finishGoogleSignIn(req, res);
+  app.get("/api/auth/magic-link", asyncRoute(async (req, res) => {
+    await consumeMagicLink(req, res);
   }));
 
   app.get("/api/accounts", asyncRoute(async (req, res) => {
