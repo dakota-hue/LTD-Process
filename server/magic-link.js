@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { one, run } from "./db.js";
-import { HBS, HBS_EMAIL, RETIRED_REPS, UNLISTED_REPS, isDeskManagerEmail } from "./fields.js";
+import { HBS, HBS_EMAIL, RETIRED_REPS, UNLISTED_REPS, isDeskManagerEmail, isSellToLtdEmail } from "./fields.js";
 import { httpError } from "./logic.js";
 import { allowRate, knownRepIdentity, setSession } from "./access.js";
 
@@ -32,7 +32,7 @@ function loginRedirect(returnTo, error) {
 }
 
 function sellToLtdEmail(email) {
-  return String(email || "").trim().toLowerCase().endsWith("@selltoltd.com");
+  return isSellToLtdEmail(email);
 }
 
 function retiredEmail(email) {

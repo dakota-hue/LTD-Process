@@ -91,22 +91,22 @@ assert(status.needsSetup === false, "the public desk does not advertise first-ti
 const setupClosed = await fetch(`${base}/api/auth/setup`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ name: "Desk Manager", email: "manager@example.com", password: "correct-horse", setupCode: process.env.MANAGER_SETUP_CODE }),
+  body: JSON.stringify({ name: "Desk Manager", email: "desk.manager@selltoltd.com", password: "correct-horse", setupCode: process.env.MANAGER_SETUP_CODE }),
 });
 assert(setupClosed.status === 404, "public first-time setup is closed");
 const { createFirstManager } = await import("./access.js");
-await createFirstManager({ name: "Desk Manager", email: "manager@example.com", password: "correct-horse" });
+await createFirstManager({ name: "Desk Manager", email: "desk.manager@selltoltd.com", password: "correct-horse" });
 
 const wrong = await fetch(`${base}/api/auth/session`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ email: "manager@example.com", password: "wrong-password" }),
+  body: JSON.stringify({ email: "desk.manager@selltoltd.com", password: "wrong-password" }),
 });
 assert(wrong.status === 401, "a wrong password is rejected");
 const login = await fetch(`${base}/api/auth/session`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ email: "manager@example.com", password: "correct-horse" }),
+  body: JSON.stringify({ email: "desk.manager@selltoltd.com", password: "correct-horse" }),
 });
 const cookies = typeof login.headers.getSetCookie === "function" ? login.headers.getSetCookie() : [];
 const cookie = cookies.map((item) => item.split(";")[0]).join("; ");
@@ -169,7 +169,7 @@ globalThis.fetch = (url, options = {}) => {
 };
 
 const me = await fetch(`${base}/api/me`).then((res) => res.json());
-assert(me.role === "manager" && me.email === "manager@example.com", "login opens the manager account");
+assert(me.role === "manager" && me.email === "desk.manager@selltoltd.com", "login opens the manager account");
 const empty = await fetch(`${base}/api/deals`).then((res) => res.json());
 assert(Array.isArray(empty.deals) && empty.deals.length === 0, "startup does not seed a real contract");
 assert(["Andrew", "LTD", "Kane", "Jonny", "Mike", "Dominick", "Dakota", "Rocelie", "Daphne"].every((name) => empty.reps.includes(name)), "rep list includes the AutoDoc team");
@@ -197,7 +197,7 @@ assert(["Dakota", "Kane"].every((name) => afterRetiredInsert.reps.includes(name)
 const added = await fetch(`${base}/api/accounts`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ name: "Team Member", email: "team@example.com", password: "team-password", role: "team" }),
+  body: JSON.stringify({ name: "Team Member", email: "teammate@selltoltd.com", password: "team-password", role: "team" }),
 });
 assert(added.status === 201, "a manager can add a team account");
 
@@ -1100,7 +1100,7 @@ const unknownLink = await nativeFetch(`${base}/api/auth/request-link`, {
   body: JSON.stringify({ email: "stranger@example.com", purpose: "setup" }),
 });
 const unknownLinkBody = await unknownLink.json();
-assert(unknownLink.ok && /If that email is on the team list/.test(unknownLinkBody.message || ""), "an unknown email still gets the generic setup message");
+assert(unknownLink.status === 400 && unknownLinkBody.error === "Only active @selltoltd.com team accounts can sign in.", "a non-@selltoltd.com setup request is rejected");
 assert(takeCapturedAuthMail().length === 0, "an unknown email does not send a setup message");
 const setupLink = await nativeFetch(`${base}/api/auth/request-link`, {
   method: "POST",
@@ -1109,7 +1109,7 @@ const setupLink = await nativeFetch(`${base}/api/auth/request-link`, {
 });
 const setupLinkBody = await setupLink.json();
 const setupMail = takeCapturedAuthMail();
-assert(setupLink.ok && setupLinkBody.message === unknownLinkBody.message, "a known first-time email gets the same generic setup message");
+assert(setupLink.ok && /If that email is on the team list/.test(setupLinkBody.message || ""), "a known first-time email gets the generic setup message");
 assert(setupMail.length === 1 && setupMail[0].to === "rocelie@selltoltd.com" && setupMail[0].setupUrl.includes("/setup/"), "a known first-time rep is emailed a setup link");
 const peeked = await nativeFetch(`${base}/api/auth/setup-link/${setupMail[0].token}`).then((res) => res.json());
 assert(peeked.ok && peeked.email === "rocelie@selltoltd.com" && peeked.purpose === "setup", "a setup link opens the password form");
@@ -1270,6 +1270,8 @@ assert(appSource.includes("const formEl = event.currentTarget") && appSource.inc
 assert(!appSource.includes("Create your LTD Process login") && !appSource.includes("/setup`,") && appSource.includes("First time here? Set up password") && appSource.includes("Send setup link") && appSource.includes("Forgot Password"), "the desk offers emailed first-time setup and password reset");
 assert(appSource.includes("This deal link cannot create a password") && appSource.includes("Set up password to open this checklist"), "a first-time deal link asks for an emailed setup link");
 assert(appSource.includes("Email me a 1-click sign-in link") && appSource.includes("/api/auth/magic-link"), "the sign-in screen offers a 1-click sign-in link");
+assert(appSource.includes("For @selltoltd.com team members only"), "the sign-in screen says it is for @selltoltd.com team members only");
+assert(!/sign up|create an account|register/i.test(appSource), "the desk has no open sign-up option");
 assert(!appSource.includes("Sign in with Google") && !appSource.includes("/api/auth/google"), "Google OAuth UI is removed from the sign-in screen");
 assert(!/publish review|security review|checklist-link password/i.test(appSource), "UI copy does not mention a review");
 assert(appSource.includes("Sent to TC Docs") && appSource.includes("sent-deal") && appSource.includes("collapsed"), "pushed deals move into a collapsed Sent to TC Docs tab");
@@ -3111,6 +3113,64 @@ const passwordStill = await nativeFetch(`${base}/api/auth/session`, {
 });
 assert(passwordStill.ok, "email and password login still works after magic-link sign-in is added");
 assert(andrewMagicBody.ok === true, "the magic-link request returns a generic inbox message");
+
+await listedRun("DELETE FROM rate_hits");
+const { isSellToLtdEmail } = await import("./fields.js");
+assert(isSellToLtdEmail("Andrew@SellToLtd.com") && isSellToLtdEmail("  jonny@selltoltd.com  "), "active team emails match @selltoltd.com after trim and case folding");
+assert(["andrew@selltoltd.com.evil.com", "andrew@evil-selltoltd.com", "andrew@selltoltd.com.attacker", "selltoltd.com@example.com", "andrew+team@selltoltd.com.evil.com", "andrew@gmail.com"].every((email) => !isSellToLtdEmail(email)), "subdomain and lookalike emails are not treated as @selltoltd.com");
+const trickMagic = await requestMagic("andrew@selltoltd.com.evil.com");
+assert(trickMagic.status === 400, "a subdomain trick magic-link request is rejected");
+
+const gmailLogin = await nativeFetch(`${base}/api/auth/session`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "andrew@gmail.com", password: "andrew-password-2" }),
+});
+assert(gmailLogin.status === 400, "a non-@selltoltd.com password login is rejected");
+const retiredLogin = await nativeFetch(`${base}/api/auth/session`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "ryan@selltoltd.com", password: "andrew-password-2" }),
+});
+assert(retiredLogin.status === 401, "a retired team password login is rejected");
+const gmailReset = await nativeFetch(`${base}/api/auth/request-link`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "andrew@gmail.com", purpose: "reset" }),
+});
+assert(gmailReset.status === 400, "a non-@selltoltd.com password reset is rejected");
+
+const managerCookie = cookie;
+const gmailAccount = await nativeFetch(`${base}/api/accounts`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", cookie: managerCookie },
+  body: JSON.stringify({ name: "Outsider", email: "outsider@gmail.com", password: "outsider-password", role: "team" }),
+});
+assert(gmailAccount.status === 400, "Team Accounts rejects a non-@selltoltd.com email");
+const trickAccount = await nativeFetch(`${base}/api/accounts`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", cookie: managerCookie },
+  body: JSON.stringify({ name: "Trick", email: "trick@selltoltd.com.evil.com", password: "trick-password", role: "team" }),
+});
+assert(trickAccount.status === 400, "Team Accounts rejects a subdomain trick email");
+
+const { setSession } = await import("./access.js");
+const outsiderSecret = hashPassword("outsider-password");
+await listedRun(
+  "INSERT INTO users (name, email, role, title, hbs_name, tc_name, dispo_code, password_hash, password_salt) VALUES (?, ?, 'team', 'Team', '', '', '', ?, ?)",
+  ["Outsider", "outsider@example.com", outsiderSecret.hash, outsiderSecret.salt],
+);
+const outsider = await listedOne("SELECT id FROM users WHERE lower(email) = ?", ["outsider@example.com"]);
+const outsiderCookies = [];
+await setSession({ setHeader(_name, value) { outsiderCookies.push(value); } }, outsider.id);
+const outsiderMe = await nativeFetch(`${base}/api/me`, { headers: { cookie: String(outsiderCookies[0] || "").split(";")[0] } });
+assert(outsiderMe.status === 401, "session lookup rejects a non-@selltoltd.com account");
+const outsiderLogin = await nativeFetch(`${base}/api/auth/session`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "outsider@example.com", password: "outsider-password" }),
+});
+assert(outsiderLogin.status === 400, "a leftover non-@selltoltd.com account cannot log in");
 
 const { stopOcrWorker } = await import("./contract-extract.js");
 await stopOcrWorker();
