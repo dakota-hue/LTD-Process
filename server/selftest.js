@@ -9,6 +9,10 @@ process.env.INTAKE_API_KEY = "intake-test-key";
 delete process.env.MANAGER_PASSCODE;
 process.env.MANAGER_SETUP_CODE = "one-time-setup-code";
 process.env.LTD_CAPTURE_MAIL = "1";
+process.env.RESIMPLI_SYNC_RETRY_DELAYS_MS = "30,40,50,60,70,80";
+process.env.RESIMPLI_SYNC_SWEEP_MS = "40";
+process.env.RESIMPLI_SYNC_STARTUP_DELAY_MS = "10";
+process.env.RESIMPLI_SYNC_MAX_ATTEMPTS = "10";
 
 const { default: app } = await import("../server.js");
 const { default: handler, applyRequestUrl } = await import("../api/index.js");
@@ -2166,6 +2170,7 @@ const pendingPush = await fetch(`${base}/api/deals/${pendingDeal.id}/sent`, { me
 const pendingPushBody = await pendingPush.json();
 assert(pendingPush.ok && pendingPushBody.sent && pendingPushBody.resimpliSyncStatus === "pending", "Push to TC marks REsimpli sync pending");
 assert(await waitFor(() => webhookCalls.some((call) => call.body.dealId === String(pendingDeal.id))), "Push to TC posts the REsimpli webhook");
+assert(await waitFor(async () => (await fetch(`${base}/api/deals/${pendingDeal.id}`).then((res) => res.json())).resimpliSyncStatus === "delivered"), "a webhook 2xx marks REsimpli sync delivered");
 const pendingCall = webhookCalls.find((call) => call.body.dealId === String(pendingDeal.id));
 assert(pendingCall.method === "POST" && pendingCall.contentType.includes("application/json") && pendingCall.authorization === "Bearer resimpli-test-secret", "the REsimpli webhook uses JSON and sends Authorization Bearer with the trimmed secret");
 assert(pendingCall.rawBody === JSON.stringify(pendingCall.body) && pendingCall.rawBody.includes(`"dealId":"${pendingDeal.id}"`), "the REsimpli webhook sends the exact serialized JSON body");
@@ -2187,10 +2192,10 @@ const retryBefore = webhookCalls.length;
 const retryPush = await fetch(`${base}/api/deals/${retryDeal.id}/sent`, { method: "POST" });
 const retryPushBody = await retryPush.json();
 assert(retryPush.ok && retryPushBody.sent, "a REsimpli webhook 5xx does not fail Push to TC");
-assert(await waitFor(() => webhookCalls.filter((call) => call.body.dealId === String(retryDeal.id)).length >= 2, 2000), "a REsimpli webhook 5xx retries once");
-assert(webhookCalls.length === retryBefore + 2, "the REsimpli webhook retries only once after a 5xx");
+assert(await waitFor(() => webhookCalls.filter((call) => call.body.dealId === String(retryDeal.id)).length >= 2, 2000), "a REsimpli webhook 5xx retries after backoff");
+assert(webhookCalls.filter((call) => call.body.dealId === String(retryDeal.id)).length === 2, "the REsimpli webhook retries after a 5xx without sending extras");
 const retryView = await fetch(`${base}/api/deals/${retryDeal.id}`).then((res) => res.json());
-assert(retryView.resimpliSyncStatus === "pending", "a successful retry leaves REsimpli sync pending for the callback");
+assert(retryView.resimpliSyncStatus === "delivered", "a successful retry marks REsimpli sync delivered");
 
 const syncedCallback = await nativeFetch(`${base}/api/integrations/deals/${pendingDeal.id}/resimpli-sync`, {
   method: "POST",
@@ -2242,6 +2247,7 @@ const manualSync = await fetch(`${base}/api/deals/${retryDeal.id}/resimpli-sync`
 const manualSyncBody = await manualSync.json();
 assert(manualSync.ok && manualSyncBody.resimpliSyncStatus === "pending", "Sync to REsimpli fires the same webhook for a pushed deal");
 assert(await waitFor(() => webhookCalls.filter((call) => call.body.dealId === String(retryDeal.id)).length >= 3), "manual Sync to REsimpli posts the webhook again");
+assert(await waitFor(async () => (await fetch(`${base}/api/deals/${retryDeal.id}`).then((res) => res.json())).resimpliSyncStatus === "delivered"), "manual Sync marks the deal delivered after a webhook 2xx");
 
 const unauthorizedDeal = await readyResimpliDeal("33 REsimpli Unauthorized Ave", { envelope: "ENV-RESIMPLI-401" });
 webhookMode = "unauthorized";
@@ -2280,7 +2286,7 @@ assert(!!queuedUnauthorized, "pushed deals with a null REsimpli status appear in
 assert(queuedUnauthorized.address === "33 REsimpli Unauthorized Ave" && queuedUnauthorized.callbackUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${unauthorizedDeal.id}/resimpli-sync`, "pending queue deals reuse the webhook payload fields");
 assert(["dealId", "address", "sellerName", "sellerPhone", "sellerEmail", "repName", "repEmail", "arvLink", "arvWarning", "underwrittenWithinLast2Weeks", "photosStatus", "photosScheduledAt", "photosLink", "openHouseStatus", "openHouseScheduledAt", "additionalNotes", "pushedAt", "callbackUrl"].every((key) => Object.prototype.hasOwnProperty.call(queuedUnauthorized, key)), "pending queue deals include every webhook payload field");
 assert(queuedUnauthorized.underwrittenWithinLast2Weeks === "Yes", "the pending REsimpli queue includes the underwriting answer");
-assert(pendingQueueBody.deals.some((deal) => deal.dealId === String(retryDeal.id)), "manual Sync leaves the deal pending in the pull queue");
+assert(!pendingQueueBody.deals.some((deal) => deal.dealId === String(retryDeal.id)), "a delivered deal stays out of the pending REsimpli queue");
 assert(!pendingQueueBody.deals.some((deal) => deal.dealId === String(pendingDeal.id)), "synced deals stay out of the pending REsimpli queue");
 
 const failedForQueue = await nativeFetch(`${base}/api/integrations/deals/${retryDeal.id}/resimpli-sync`, {
@@ -2299,11 +2305,126 @@ assert(!pendingQueueAfterFailBody.deals.some((deal) => deal.dealId === String(pe
 webhookMode = "ok";
 const resyncFailed = await fetch(`${base}/api/deals/${retryDeal.id}/resimpli-sync`, { method: "POST" });
 assert(resyncFailed.ok && (await resyncFailed.json()).resimpliSyncStatus === "pending", "manual Sync to REsimpli sets a failed deal back to pending");
+assert(await waitFor(async () => (await fetch(`${base}/api/deals/${retryDeal.id}`).then((res) => res.json())).resimpliSyncStatus === "delivered"), "manual Sync of a failed deal delivers after a webhook 2xx");
+
+const deliveredBeforeCallback = webhookCalls.filter((call) => call.body.dealId === String(pendingDeal.id)).length;
+const deliveredThenSynced = await nativeFetch(`${base}/api/integrations/deals/${pendingDeal.id}/resimpli-sync`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "x-resimpli-sync-secret": process.env.RESIMPLI_SYNC_WEBHOOK_SECRET },
+  body: JSON.stringify({ resimpliLeadId: "lead-31", resimpliUrl: "https://app.resimpli.com/leads/lead-31", status: "synced" }),
+});
+assert(deliveredThenSynced.ok, "a later callback can still mark a delivered deal synced");
+await new Promise((resolve) => setTimeout(resolve, 120));
+assert(webhookCalls.filter((call) => call.body.dealId === String(pendingDeal.id)).length === deliveredBeforeCallback, "a callback after webhook delivery does not send another webhook");
+
+const { one: deliveryOne, run: deliveryRun, many: deliveryMany } = await import("./db.js");
+const {
+  settleHistoricalResimpliDeliveries,
+  sweepPendingResimpliDeliveries,
+} = await import("./resimpli-sync.js");
+
+async function readyRetryDeal(street) {
+  const created = await fetch(`${base}/api/deals`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ street, hbsName: "Andrew", purchasePrice: "36000", dateUc: "2026-12-17" }),
+  });
+  const deal = await created.json();
+  await fetch(`${base}/api/deals/${deal.id}/links`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      arvSheetUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(street)}-arv`,
+      photosUrl: "https://photos.example.com/resimpli",
+    }),
+  });
+  await answerArvUnderwritten(deal, "yes");
+  await fetch(`${base}/api/deals/${deal.id}/tasks/${deal.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ asked: "yes" }),
+  });
+  return deal;
+}
+
+const historical = await readyRetryDeal("2922 Cambridge Blvd");
+await deliveryRun(
+  `UPDATE deals SET extras = ?, section = 'sent_to_tc', resimpli_sync_status = 'pending',
+    resimpli_delivery_status = NULL, resimpli_delivery_attempts = 0, resimpli_delivery_next_retry_at = NULL,
+    resimpli_delivery_lock_until = NULL WHERE id = ?`,
+  [JSON.stringify({ sentToTc: true, sentAt: "2026-12-01T00:00:00.000Z" }), historical.id],
+);
+await settleHistoricalResimpliDeliveries();
+const historicalRow = await deliveryOne("SELECT resimpli_delivery_status, resimpli_sync_status FROM deals WHERE id = ?", [historical.id]);
+assert(historicalRow.resimpli_delivery_status === "settled", "a pre-existing pushed deal is marked settled");
+const historicalBefore = webhookCalls.filter((call) => call.body.dealId === String(historical.id)).length;
+webhookMode = "ok";
+await sweepPendingResimpliDeliveries();
+await sweepPendingResimpliDeliveries();
+await new Promise((resolve) => setTimeout(resolve, 120));
+assert(webhookCalls.filter((call) => call.body.dealId === String(historical.id)).length === historicalBefore, "startup and periodic sweeps do not webhook a pre-existing pushed deal");
+
+const recoverDeal = await readyRetryDeal("34 REsimpli Recover Ave");
+await deliveryRun(
+  `UPDATE deals SET extras = ?, section = 'sent_to_tc', resimpli_sync_status = 'pending',
+    resimpli_delivery_status = 'pending', resimpli_delivery_attempts = 1,
+    resimpli_delivery_next_retry_at = ?, resimpli_delivery_lock_until = NULL,
+    resimpli_delivery_first_attempt_at = ? WHERE id = ?`,
+  [JSON.stringify({ sentToTc: true, sentAt: new Date().toISOString() }), new Date(Date.now() - 1000).toISOString(), new Date(Date.now() - 5000).toISOString(), recoverDeal.id],
+);
+webhookMode = "ok";
+const recoverBefore = webhookCalls.filter((call) => call.body.dealId === String(recoverDeal.id)).length;
+await sweepPendingResimpliDeliveries();
+assert(await waitFor(() => webhookCalls.filter((call) => call.body.dealId === String(recoverDeal.id)).length === recoverBefore + 1), "a restart sweep retries a pending deal whose nextRetryAt has passed");
+assert(await waitFor(async () => (await fetch(`${base}/api/deals/${recoverDeal.id}`).then((res) => res.json())).resimpliSyncStatus === "delivered"), "restart recovery marks the recovered deal delivered");
+
+const concurrentDeal = await readyRetryDeal("35 REsimpli Concurrent Ave");
+await deliveryRun(
+  `UPDATE deals SET extras = ?, section = 'sent_to_tc', resimpli_sync_status = 'pending',
+    resimpli_delivery_status = 'pending', resimpli_delivery_attempts = 0,
+    resimpli_delivery_next_retry_at = ?, resimpli_delivery_lock_until = NULL WHERE id = ?`,
+  [JSON.stringify({ sentToTc: true, sentAt: new Date().toISOString() }), new Date(Date.now() - 1000).toISOString(), concurrentDeal.id],
+);
+webhookMode = "ok";
+const concurrentBefore = webhookCalls.filter((call) => call.body.dealId === String(concurrentDeal.id)).length;
+await Promise.all([sweepPendingResimpliDeliveries(), sweepPendingResimpliDeliveries(), sweepPendingResimpliDeliveries()]);
+await new Promise((resolve) => setTimeout(resolve, 80));
+assert(webhookCalls.filter((call) => call.body.dealId === String(concurrentDeal.id)).length === concurrentBefore + 1, "concurrent sweeps send only one webhook for the same deal");
+
+const backoffDeal = await readyRetryDeal("36 REsimpli Backoff Ave");
+webhookMode = "fail";
+const backoffPush = await fetch(`${base}/api/deals/${backoffDeal.id}/sent`, { method: "POST" });
+assert(backoffPush.ok, "Push to TC still succeeds when every webhook attempt fails");
+assert(await waitFor(() => webhookCalls.filter((call) => call.body.dealId === String(backoffDeal.id)).length >= 1), "a failed webhook is attempted immediately");
+const firstBackoffRow = await deliveryOne(
+  "SELECT resimpli_delivery_status, resimpli_delivery_attempts, resimpli_delivery_next_retry_at, resimpli_delivery_last_error, resimpli_sync_status FROM deals WHERE id = ?",
+  [backoffDeal.id],
+);
+assert(firstBackoffRow.resimpli_sync_status === "pending" && firstBackoffRow.resimpli_delivery_status === "pending", "a failed delivery stays pending for retry");
+assert(Number(firstBackoffRow.resimpli_delivery_attempts) >= 1 && !!firstBackoffRow.resimpli_delivery_next_retry_at && !!firstBackoffRow.resimpli_delivery_last_error, "a failed delivery stores attempt count, next retry time, and last error");
+const previousMax = process.env.RESIMPLI_SYNC_MAX_ATTEMPTS;
+process.env.RESIMPLI_SYNC_MAX_ATTEMPTS = "2";
+await deliveryRun(
+  "UPDATE deals SET resimpli_delivery_attempts = 1, resimpli_delivery_next_retry_at = ?, resimpli_delivery_lock_until = NULL WHERE id = ?",
+  [new Date(Date.now() - 1000).toISOString(), backoffDeal.id],
+);
+await sweepPendingResimpliDeliveries();
+const exhausted = await deliveryOne(
+  "SELECT resimpli_sync_status, resimpli_delivery_status, resimpli_delivery_attempts FROM deals WHERE id = ?",
+  [backoffDeal.id],
+);
+assert(exhausted.resimpli_sync_status === "failed" && exhausted.resimpli_delivery_status === "failed", "retries stop and mark failed after max attempts");
+process.env.RESIMPLI_SYNC_MAX_ATTEMPTS = previousMax;
+webhookMode = "ok";
+
+const deliveryCols = await deliveryMany(
+  "SELECT column_name FROM information_schema.columns WHERE table_name = 'deals' AND column_name LIKE 'resimpli_delivery_%'",
+);
+assert(deliveryCols.length >= 6, "deals persist REsimpli delivery retry state");
 
 globalThis.fetch = resimpliFetch;
 delete process.env.RESIMPLI_SYNC_WEBHOOK_URL;
 delete process.env.RESIMPLI_SYNC_WEBHOOK_SECRET;
-delete process.env.RESIMPLI_SYNC_RETRY_MS;
 
 const { one: categoryOne, run: categoryRun } = await import("./db.js");
 const categoryCol = await categoryOne(
