@@ -574,7 +574,7 @@ function renderBoard() {
         <h1>${sentView ? "Sent to TC Docs" : "Acquisitions"}</h1>
         <p class="sub">${sentView ? "Deals already pushed to TC. Open a row to review the file." : "Complete the 3 required items on each signed contract before handing off to TC."}</p>
       </div>
-      ${!sentView && state.me ? `<button class="primary" type="button" id="upload-contract">Upload Contract</button>` : ""}
+      ${!sentView && state.me ? `<button class="primary" type="button" id="upload-contract">Upload / Scan Contract</button>` : ""}
     </div>
     <h2 class="dept">ACQ</h2>
     <span class="dept-bar"></span>
@@ -1108,8 +1108,335 @@ function photoScheduleBlock(deal, step, share) {
   `;
 }
 
+const SCAN_MAX_EDGE = 1800;
+const SCAN_JPEG_QUALITY = 0.78;
+let scanCameraStream = null;
+let scanCameraStarting = false;
+
 function uploadState() {
-  return state.upload || { open: false, busy: false, draftId: "", fields: {}, warning: "", reps: [], canAssignRep: false, error: "" };
+  return state.upload || {
+    open: false,
+    busy: false,
+    draftId: "",
+    fields: {},
+    warning: "",
+    reps: [],
+    canAssignRep: false,
+    error: "",
+    mode: "upload",
+    pages: [],
+    camera: "idle",
+    cameraNote: "",
+    retakeIndex: null,
+  };
+}
+
+function emptyUploadState(extra = {}) {
+  return {
+    open: true,
+    busy: false,
+    draftId: "",
+    fields: { acquisitionsRep: defaultUploadRep(), signedDate: etToday() },
+    warning: "",
+    reps: [],
+    canAssignRep: state.me?.role === "manager",
+    error: "",
+    mode: "upload",
+    pages: [],
+    camera: "idle",
+    cameraNote: "",
+    retakeIndex: null,
+    ...extra,
+  };
+}
+
+function stopScanCamera() {
+  scanCameraStarting = false;
+  scanCameraStream?.getTracks?.().forEach((track) => track.stop());
+  scanCameraStream = null;
+}
+
+function revokeScanPages(pages) {
+  (pages || []).forEach((page) => {
+    if (page?.url) URL.revokeObjectURL(page.url);
+  });
+}
+
+function jpegOrientation(buffer) {
+  const view = new DataView(buffer);
+  if (view.byteLength < 4 || view.getUint16(0) !== 0xffd8) return 1;
+  let offset = 2;
+  while (offset + 4 <= view.byteLength) {
+    const marker = view.getUint16(offset);
+    offset += 2;
+    if (marker === 0xffe1) {
+      if (offset + 8 > view.byteLength) return 1;
+      const size = view.getUint16(offset);
+      if (view.getUint32(offset + 2) !== 0x45786966) return 1;
+      const little = view.getUint16(offset + 8) === 0x4949;
+      const ifd = offset + 8 + view.getUint32(offset + 12, little);
+      if (ifd + 2 > view.byteLength) return 1;
+      const entries = view.getUint16(ifd, little);
+      for (let i = 0; i < entries; i += 1) {
+        const entry = ifd + 2 + i * 12;
+        if (entry + 10 > view.byteLength) break;
+        if (view.getUint16(entry, little) === 0x0112) return view.getUint16(entry + 8, little) || 1;
+      }
+      return 1;
+    }
+    if ((marker & 0xff00) !== 0xff00) break;
+    if (offset + 2 > view.byteLength) break;
+    offset += view.getUint16(offset);
+  }
+  return 1;
+}
+
+function drawOrientedImage(source, width, height, orientation) {
+  const canvas = document.createElement("canvas");
+  const swap = orientation >= 5 && orientation <= 8;
+  canvas.width = swap ? height : width;
+  canvas.height = swap ? width : height;
+  const ctx = canvas.getContext("2d");
+  switch (orientation) {
+    case 2: ctx.transform(-1, 0, 0, 1, width, 0); break;
+    case 3: ctx.transform(-1, 0, 0, -1, width, height); break;
+    case 4: ctx.transform(1, 0, 0, -1, 0, height); break;
+    case 5: ctx.transform(0, 1, 1, 0, 0, 0); break;
+    case 6: ctx.transform(0, 1, -1, 0, height, 0); break;
+    case 7: ctx.transform(0, -1, -1, 0, height, width); break;
+    case 8: ctx.transform(0, -1, 1, 0, 0, width); break;
+    default: break;
+  }
+  ctx.drawImage(source, 0, 0, width, height);
+  return canvas;
+}
+
+function enhanceScanCanvas(canvas) {
+  const ctx = canvas.getContext("2d");
+  const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const { data, width, height } = image;
+  const hist = new Uint32Array(256);
+  const lum = new Uint8Array(width * height);
+  for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
+    const y = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+    lum[p] = y;
+    hist[y] += 1;
+  }
+  const total = width * height;
+  let lo = 0;
+  let hi = 255;
+  let acc = 0;
+  const lowCut = total * 0.015;
+  const highCut = total * 0.985;
+  for (let i = 0; i < 256; i += 1) {
+    acc += hist[i];
+    if (acc >= lowCut) { lo = i; break; }
+  }
+  acc = 0;
+  for (let i = 255; i >= 0; i -= 1) {
+    acc += hist[i];
+    if (acc >= total - highCut) { hi = i; break; }
+  }
+  if (hi <= lo + 12) {
+    lo = 0;
+    hi = 255;
+  }
+  const scale = 255 / (hi - lo);
+  for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
+    const y = lum[p] || 1;
+    let stretched = Math.max(0, Math.min(255, Math.round((lum[p] - lo) * scale)));
+    stretched = stretched < 140 ? Math.round(stretched * 0.9) : Math.min(255, Math.round(140 + (stretched - 140) * 1.14));
+    const gain = stretched / y;
+    data[i] = Math.max(0, Math.min(255, Math.round(data[i] * gain)));
+    data[i + 1] = Math.max(0, Math.min(255, Math.round(data[i + 1] * gain)));
+    data[i + 2] = Math.max(0, Math.min(255, Math.round(data[i + 2] * gain)));
+  }
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+
+function canvasToJpegBlob(canvas, quality = SCAN_JPEG_QUALITY) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("Could not save that scanned page."))), "image/jpeg", quality);
+  });
+}
+
+async function decodeScanSource(blob) {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
+      return { source: bitmap, width: bitmap.width, height: bitmap.height, orientation: 1, close: () => bitmap.close?.() };
+    } catch {
+      // Fall through to Image + EXIF for browsers that reject the option.
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const image = await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("That photo could not be read."));
+      img.src = url;
+    });
+    let orientation = 1;
+    if (blob.type === "image/jpeg" || blob.type === "image/jpg" || !blob.type) {
+      orientation = jpegOrientation(await blob.arrayBuffer());
+    }
+    return { source: image, width: image.naturalWidth || image.width, height: image.naturalHeight || image.height, orientation, close: () => {} };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function processScanPage(blob) {
+  const decoded = await decodeScanSource(blob);
+  try {
+    const oriented = drawOrientedImage(decoded.source, decoded.width, decoded.height, decoded.orientation);
+    const edge = Math.max(oriented.width, oriented.height);
+    let canvas = oriented;
+    if (edge > SCAN_MAX_EDGE) {
+      const scale = SCAN_MAX_EDGE / edge;
+      canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(oriented.width * scale));
+      canvas.height = Math.max(1, Math.round(oriented.height * scale));
+      canvas.getContext("2d").drawImage(oriented, 0, 0, canvas.width, canvas.height);
+    }
+    enhanceScanCanvas(canvas);
+    let jpeg = await canvasToJpegBlob(canvas);
+    if (jpeg.size > 1.4 * 1024 * 1024) jpeg = await canvasToJpegBlob(canvas, 0.68);
+    return jpeg;
+  } finally {
+    decoded.close();
+  }
+}
+
+function attachScanVideo() {
+  const video = document.getElementById("scan-video");
+  if (!video || !scanCameraStream) return;
+  if (video.srcObject !== scanCameraStream) video.srcObject = scanCameraStream;
+  video.play?.().catch(() => {});
+}
+
+async function startScanCamera() {
+  const upload = uploadState();
+  if (!upload.open || upload.mode !== "scan" || upload.busy) return;
+  if (scanCameraStream) {
+    attachScanVideo();
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    state.upload = { ...uploadState(), camera: "fallback", cameraNote: "Live camera is not available here. Photograph each page with the phone camera." };
+    renderBoard();
+    return;
+  }
+  if (scanCameraStarting) return;
+  scanCameraStarting = true;
+  state.upload = { ...uploadState(), camera: "starting", cameraNote: "Opening the rear camera…" };
+  renderBoard();
+  const request = navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+  });
+  try {
+    const stream = await Promise.race([
+      request,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("camera-timeout")), 12000)),
+    ]);
+    if (!uploadState().open || uploadState().mode !== "scan") {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    scanCameraStream = stream;
+    state.upload = { ...uploadState(), camera: "live", cameraNote: "" };
+    renderBoard();
+  } catch {
+    request.then((late) => late.getTracks().forEach((track) => track.stop())).catch(() => {});
+    stopScanCamera();
+    state.upload = {
+      ...uploadState(),
+      camera: "fallback",
+      cameraNote: "Camera permission was denied or the live camera is unavailable. Photograph each page with the phone camera.",
+    };
+    renderBoard();
+  } finally {
+    scanCameraStarting = false;
+  }
+}
+
+async function addScanBlob(blob) {
+  if (!blob) return;
+  const upload = uploadState();
+  if ((upload.pages || []).length >= 12 && upload.retakeIndex == null) {
+    state.upload = { ...upload, error: "Scan 12 pages or fewer." };
+    renderBoard();
+    return;
+  }
+  const fallbackNote = upload.camera === "fallback" ? upload.cameraNote : "";
+  state.upload = { ...upload, busy: true, error: "", cameraNote: "Cleaning page…" };
+  renderBoard();
+  try {
+    const jpeg = await processScanPage(blob);
+    const next = { ...(uploadState()) };
+    const pages = [...(next.pages || [])];
+    const page = { id: `${Date.now()}-${pages.length}`, blob: jpeg, url: URL.createObjectURL(jpeg) };
+    if (next.retakeIndex != null && pages[next.retakeIndex]) {
+      if (pages[next.retakeIndex].url) URL.revokeObjectURL(pages[next.retakeIndex].url);
+      pages[next.retakeIndex] = page;
+    } else {
+      pages.push(page);
+    }
+    state.upload = { ...next, busy: false, pages, retakeIndex: null, error: "", cameraNote: next.camera === "fallback" ? fallbackNote : "" };
+    renderBoard();
+  } catch (error) {
+    state.upload = { ...uploadState(), busy: false, error: error.message || "That page could not be scanned.", cameraNote: fallbackNote };
+    renderBoard();
+  }
+}
+
+async function captureScanFrame() {
+  const video = document.getElementById("scan-video");
+  if (!video || !video.videoWidth) {
+    document.getElementById("scan-capture")?.click();
+    return;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext("2d").drawImage(video, 0, 0);
+  const blob = await canvasToJpegBlob(canvas, 0.92);
+  await addScanBlob(blob);
+}
+
+function moveScanPage(index, delta) {
+  const upload = uploadState();
+  const pages = [...(upload.pages || [])];
+  const next = index + delta;
+  if (next < 0 || next >= pages.length) return;
+  [pages[index], pages[next]] = [pages[next], pages[index]];
+  state.upload = { ...upload, pages, retakeIndex: null };
+  renderBoard();
+}
+
+function removeScanPage(index) {
+  const upload = uploadState();
+  const pages = [...(upload.pages || [])];
+  const [removed] = pages.splice(index, 1);
+  if (removed?.url) URL.revokeObjectURL(removed.url);
+  state.upload = { ...upload, pages, retakeIndex: null };
+  renderBoard();
+}
+
+async function finishScanPages() {
+  const upload = uploadState();
+  const pages = upload.pages || [];
+  if (!pages.length) {
+    state.upload = { ...upload, error: "Scan at least one contract page." };
+    renderBoard();
+    return;
+  }
+  stopScanCamera();
+  const files = pages.map((page, index) => new File([page.blob], `scan-page-${index + 1}.jpg`, { type: "image/jpeg" }));
+  await extractUploadFiles(files, { fromScan: true });
 }
 
 function defaultUploadRep() {
@@ -1122,17 +1449,67 @@ function defaultUploadRep() {
   return "";
 }
 
+function scanPageList(upload) {
+  const pages = upload.pages || [];
+  if (!pages.length) return "";
+  return `
+    <ol class="scan-pages">
+      ${pages.map((page, index) => `
+        <li class="scan-page">
+          <img src="${esc(page.url)}" alt="Page ${index + 1}" />
+          <strong>Page ${index + 1}</strong>
+          <div class="scan-page-actions">
+            <button class="ghost" type="button" data-scan-up="${index}" ${index === 0 ? "disabled" : ""}>Up</button>
+            <button class="ghost" type="button" data-scan-down="${index}" ${index === pages.length - 1 ? "disabled" : ""}>Down</button>
+            <button class="ghost" type="button" data-scan-retake="${index}">Retake</button>
+            <button class="ghost" type="button" data-scan-remove="${index}">Remove</button>
+          </div>
+        </li>
+      `).join("")}
+    </ol>
+  `;
+}
+
+function scanPanel(upload) {
+  const pages = upload.pages || [];
+  const live = upload.camera === "live";
+  const fallback = upload.camera === "fallback" || upload.camera === "idle";
+  const captureLabel = upload.retakeIndex != null ? `Retake page ${upload.retakeIndex + 1}` : (pages.length ? "Scan Next Page" : "Scan Page 1");
+  return `
+    <p class="sub">Scan each paper page with the rear camera. Keep the page flat and fill the frame.</p>
+    ${upload.cameraNote ? `<p class="upload-warning">${esc(upload.cameraNote)}</p>` : ""}
+    ${live ? `
+      <div class="scan-viewfinder">
+        <video id="scan-video" playsinline muted autoplay></video>
+      </div>
+      <button class="primary" type="button" id="scan-capture-frame" ${upload.busy ? "disabled" : ""}>${upload.busy ? "Cleaning page…" : captureLabel}</button>
+    ` : ""}
+    ${upload.camera === "starting" ? `<p class="sub">Opening the rear camera…</p>` : ""}
+    <label class="drop upload-drop scan-capture-drop" id="scan-capture-drop">
+      <input id="scan-capture" type="file" accept="image/*" capture="environment" />
+      <span>${upload.busy ? "Cleaning page…" : (fallback || !live ? captureLabel : "Use phone camera")}</span>
+    </label>
+    ${pages.length ? `
+      <div class="scan-finish">
+        <button class="primary" type="button" id="scan-finish" ${upload.busy ? "disabled" : ""}>${upload.busy ? "Reading contract…" : "Finish Scan & Fill Details"}</button>
+      </div>
+    ` : ""}
+    ${scanPageList(upload)}
+  `;
+}
+
 function uploadModal() {
   const upload = uploadState();
   if (!upload.open) return "";
   const fields = upload.fields || {};
   const reps = upload.reps?.length ? upload.reps : (upload.canAssignRep ? listedReps() : [fields.acquisitionsRep || defaultUploadRep()].filter(Boolean));
   const preview = !!upload.draftId;
+  const mode = upload.mode === "scan" ? "scan" : "upload";
   return `
     <div class="photo-modal upload-modal" role="dialog" aria-modal="true" aria-label="Upload Contract">
-      <div class="photo-dialog upload-dialog">
+      <div class="photo-dialog upload-dialog${mode === "scan" && !preview ? " scan-dialog" : ""}${mode === "scan" && !preview && (upload.pages || []).length ? " has-pages" : ""}">
         <div class="photo-dialog-head">
-          <strong>Upload Contract</strong>
+          <strong>Upload / Scan Contract</strong>
           <button class="modal-close" type="button" data-upload-close aria-label="Close">× Close</button>
         </div>
         ${upload.error ? `<p class="upload-error">${esc(upload.error)}</p>` : ""}
@@ -1156,11 +1533,17 @@ function uploadModal() {
             <button class="primary" type="submit" ${upload.busy ? "disabled" : ""}>${upload.busy ? "Saving…" : "Save deal"}</button>
           </form>
         ` : `
-          <p class="sub">Drop or choose a signed Purchase Agreement. PDF or photos of each page.</p>
-          <label class="drop upload-drop" id="upload-drop">
-            <input id="upload-files" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,application/pdf,image/jpeg,image/png,image/webp,image/heic" multiple />
-            <span>${upload.busy ? "Reading contract…" : "Drop PDF or photos here, or click to choose"}</span>
-          </label>
+          <div class="upload-tabs" role="tablist" aria-label="Contract intake">
+            <button class="upload-tab${mode === "scan" ? " active" : ""}" type="button" role="tab" aria-selected="${mode === "scan" ? "true" : "false"}" data-upload-mode="scan">Scan with Phone</button>
+            <button class="upload-tab${mode === "upload" ? " active" : ""}" type="button" role="tab" aria-selected="${mode === "upload" ? "true" : "false"}" data-upload-mode="upload">Upload File</button>
+          </div>
+          ${mode === "scan" ? scanPanel(upload) : `
+            <p class="sub">Drop or choose a signed Purchase Agreement. PDF or photos of each page.</p>
+            <label class="drop upload-drop" id="upload-drop">
+              <input id="upload-files" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,application/pdf,image/jpeg,image/png,image/webp,image/heic" multiple />
+              <span>${upload.busy ? "Reading contract…" : "Drop PDF or photos here, or click to choose"}</span>
+            </label>
+          `}
         `}
       </div>
     </div>
@@ -1169,12 +1552,25 @@ function uploadModal() {
 
 function bindUploadContract() {
   document.getElementById("upload-contract")?.addEventListener("click", () => {
-    state.upload = { open: true, busy: false, draftId: "", fields: { acquisitionsRep: defaultUploadRep(), signedDate: etToday() }, warning: "", reps: [], canAssignRep: state.me?.role === "manager", error: "" };
+    stopScanCamera();
+    revokeScanPages(uploadState().pages);
+    state.upload = emptyUploadState();
     renderBoard();
   });
   document.querySelector("[data-upload-close]")?.addEventListener("click", closeUploadContract);
   document.querySelector(".upload-modal")?.addEventListener("click", (event) => {
     if (event.target.classList.contains("upload-modal")) closeUploadContract();
+  });
+  document.querySelectorAll("[data-upload-mode]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const mode = button.dataset.uploadMode === "scan" ? "scan" : "upload";
+      const upload = uploadState();
+      if (mode === upload.mode) return;
+      if (mode === "upload") stopScanCamera();
+      state.upload = { ...upload, mode, error: "", camera: mode === "scan" ? "idle" : "idle", cameraNote: "", retakeIndex: null };
+      renderBoard();
+      if (mode === "scan") startScanCamera();
+    });
   });
   const input = document.getElementById("upload-files");
   const drop = document.getElementById("upload-drop");
@@ -1191,22 +1587,58 @@ function bindUploadContract() {
     drop.classList.remove("drag");
     if (event.dataTransfer?.files?.length) extractUploadFiles(event.dataTransfer.files);
   });
+  document.getElementById("scan-capture-frame")?.addEventListener("click", () => captureScanFrame());
+  const scanInput = document.getElementById("scan-capture");
+  scanInput?.addEventListener("change", () => {
+    const file = scanInput.files?.[0];
+    scanInput.value = "";
+    if (file) addScanBlob(file);
+  });
+  document.getElementById("scan-finish")?.addEventListener("click", () => finishScanPages());
+  document.querySelectorAll("[data-scan-remove]").forEach((button) => {
+    button.addEventListener("click", () => removeScanPage(Number(button.dataset.scanRemove)));
+  });
+  document.querySelectorAll("[data-scan-retake]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.upload = { ...uploadState(), retakeIndex: Number(button.dataset.scanRetake) };
+      if (uploadState().camera === "live") {
+        renderBoard();
+      } else {
+        document.getElementById("scan-capture")?.click();
+      }
+    });
+  });
+  document.querySelectorAll("[data-scan-up]").forEach((button) => {
+    button.addEventListener("click", () => moveScanPage(Number(button.dataset.scanUp), -1));
+  });
+  document.querySelectorAll("[data-scan-down]").forEach((button) => {
+    button.addEventListener("click", () => moveScanPage(Number(button.dataset.scanDown), 1));
+  });
   document.getElementById("upload-save")?.addEventListener("submit", saveUploadedContract);
+  if (uploadState().open && uploadState().mode === "scan" && !uploadState().draftId) {
+    if (scanCameraStream) attachScanVideo();
+    else if (uploadState().camera === "idle") startScanCamera();
+  }
 }
 
 function closeUploadContract() {
+  stopScanCamera();
+  revokeScanPages(uploadState().pages);
   state.upload = null;
   renderBoard();
 }
 
-async function extractUploadFiles(fileList) {
+async function extractUploadFiles(fileList, options = {}) {
   const files = [...fileList];
-  state.upload = { ...uploadState(), open: true, busy: true, error: "" };
+  const previous = uploadState();
+  state.upload = { ...previous, open: true, busy: true, error: "" };
   renderBoard();
   const form = new FormData();
   files.forEach((file) => form.append("files", file, file.name));
   try {
     const { data } = await api("/api/contracts/extract", { method: "POST", body: form });
+    stopScanCamera();
+    revokeScanPages(previous.pages);
     state.upload = {
       open: true,
       busy: false,
@@ -1216,11 +1648,17 @@ async function extractUploadFiles(fileList) {
       reps: data.reps || [],
       canAssignRep: !!data.canAssignRep,
       error: "",
+      mode: options.fromScan ? "scan" : previous.mode || "upload",
+      pages: [],
+      camera: "idle",
+      cameraNote: "",
+      retakeIndex: null,
     };
     renderBoard();
   } catch (error) {
     state.upload = { ...uploadState(), open: true, busy: false, error: error.message };
     renderBoard();
+    if (uploadState().mode === "scan") startScanCamera();
   }
 }
 
