@@ -29,6 +29,11 @@ import {
   publicTaskLoginStatus,
   taskLoginStatus,
 } from "./access.js";
+import {
+  finishGoogleSignIn,
+  googleAuthStatus,
+  startGoogleSignIn,
+} from "./google-auth.js";
 import { CATEGORIES, PROFILE_FIELDS, SECTIONS } from "./fields.js";
 import { HBS } from "./fields.js";
 import {
@@ -333,6 +338,18 @@ export async function buildApp() {
     clearAccountSession(res);
     res.json({ ok: true });
   });
+
+  app.get("/api/auth/google/status", (_req, res) => {
+    res.json(googleAuthStatus());
+  });
+
+  app.get("/api/auth/google", asyncRoute(async (req, res) => {
+    await startGoogleSignIn(req, res);
+  }));
+
+  app.get("/api/auth/google/callback", asyncRoute(async (req, res) => {
+    await finishGoogleSignIn(req, res);
+  }));
 
   app.get("/api/accounts", asyncRoute(async (req, res) => {
     if (req.actor.role !== "manager") throw httpError(403, "Only a manager can view accounts.");
