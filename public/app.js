@@ -688,14 +688,14 @@ function resimpliSyncBlock(deal, share) {
   if (share || !deal.sent) return "";
   const status = String(deal.resimpliSyncStatus || "");
   const url = resimpliHttpUrl(deal.resimpliUrl);
-  if (status === "synced" && url) {
+  if ((status === "synced" || status === "delivered") && url) {
     return `
       <div class="resimpli-sync synced">
         <a class="ghost" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open in REsimpli</a>
       </div>
     `;
   }
-  if (status === "synced") {
+  if (status === "synced" || status === "delivered") {
     return `<div class="resimpli-sync synced"><span class="sub">Synced to REsimpli</span></div>`;
   }
   if (status === "pending") {

@@ -75,7 +75,7 @@ import { STAGES } from "./template.js";
 import { CALENDAR_UNAVAILABLE, nathanAvailability } from "./nathan-calendar.js";
 import { CALENDAR_UNAVAILABLE as OPEN_HOUSE_CALENDAR_UNAVAILABLE, openHouseAvailability } from "./kane-calendar.js";
 import { renderOpenHouseCancelPage } from "./open-house-cancel-page.js";
-import { applyResimpliCallback, listPendingResimpliDeals, queueResimpliSync, storedSignedContract } from "./resimpli-sync.js";
+import { applyResimpliCallback, listPendingResimpliDeals, queueResimpliSync, startResimpliRetryLoop, storedSignedContract } from "./resimpli-sync.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const upload = multer({
@@ -857,6 +857,7 @@ export async function buildApp() {
     res.status(status).json(body);
   });
 
+  startResimpliRetryLoop();
   return app;
 }
 
