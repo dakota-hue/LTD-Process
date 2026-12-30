@@ -274,6 +274,7 @@ label { display: grid; gap: 0.35rem; font-size: 0.92rem; }
   background: color-mix(in oklab, var(--dept-acq) 15%, transparent); color: var(--dept-acq); font-size: 0.82rem;
 }
 .check { color: var(--success); font-size: 0.85rem; }
+.arv-underwrite-q { margin-top: 0.85rem; }
 .toggles { display: flex; gap: 0.45rem; margin: 0.7rem 0; }
 .toggle.on-yes { border-color: var(--success); color: var(--success); background: color-mix(in oklab, var(--success) 12%, transparent); }
 .toggle.on-no { border-color: var(--destructive); color: var(--destructive); background: color-mix(in oklab, var(--destructive) 12%, transparent); }

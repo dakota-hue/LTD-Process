@@ -54,6 +54,16 @@ function assert(cond, message) {
   }
 }
 
+async function answerArvUnderwritten(deal, answer = "yes") {
+  const step = (deal.steps || []).find((item) => item.key === "acq.arv");
+  const response = await fetch(`${base}/api/deals/${deal.id}/tasks/${step.id}/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ underwritten: answer }),
+  });
+  return { response, body: await response.json() };
+}
+
 const healthRes = await fetch(`${base}/api/health`);
 const health = await healthRes.json();
 assert(healthRes.ok && health.ok === true && health.externalWrites === undefined, "health is json");
@@ -244,7 +254,10 @@ const pontiacLink = await fetch(`${base}/api/deals/${createdBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/pontiac-arv" }),
 });
-assert(pontiacLink.ok && (await pontiacLink.json()).steps.find((step) => step.key === "acq.arv").done, "ARV link completes the step");
+const pontiacSaved = await pontiacLink.json();
+assert(pontiacLink.ok && pontiacSaved.arvSheetUrl && !pontiacSaved.steps.find((step) => step.key === "acq.arv").done, "an ARV link alone does not complete the step until the underwriting question is answered");
+const pontiacAnswered = await answerArvUnderwritten(createdBody, "yes");
+assert((pontiacAnswered.response.ok || pontiacAnswered.response.status === 422) && pontiacAnswered.body.deal.steps.find((step) => step.key === "acq.arv").done && pontiacAnswered.body.deal.arvUnderwritten === "yes", "answering Yes with an ARV link completes the ARV step");
 
 const photosEarly = await fetch(`${base}/api/deals/${createdBody.id}/tasks/${photos.id}/submit`, {
   method: "POST",
@@ -270,6 +283,7 @@ await fetch(`${base}/api/deals/${photosOnlyBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/photos-only-arv" }),
 });
+await answerArvUnderwritten(photosOnlyBody, "yes");
 await fetch(`${base}/api/deals/${photosOnlyBody.id}/tasks/${photosOnlyBody.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -357,13 +371,14 @@ const formatted = formatHandoffEmail({
   seller: "Sample Seller",
   price: 55000,
   arvSheetUrl: "https://docs.google.com/spreadsheets/d/pontiac-arv",
+  arvUnderwritten: "yes",
   steps: [
     { key: "acq.photos", values: { datetime: "2026-12-29T10:00" } },
     { key: "acq.openhouse", values: { answer: "yes", datetime: "2026-12-20T15:30" } },
   ],
 });
 assert(formatted.subject === "TC Handoff: 419 W Pontiac St (Andrew)", "handoff subject names the property and rep");
-assert(formatted.text.includes("ARV sheet: https://docs.google.com/spreadsheets/d/pontiac-arv") && formatted.text.includes("Photos: 2026-12-29 10:00") && formatted.html.includes("Open this deal in LTD Process"), "handoff email includes the checklist and desk link");
+assert(formatted.text.includes("ARV sheet: https://docs.google.com/spreadsheets/d/pontiac-arv") && formatted.text.includes("Underwritten within last 2 weeks: Yes") && formatted.text.includes("Photos: 2026-12-29 10:00") && formatted.html.includes("Open this deal in LTD Process"), "handoff email includes the checklist and desk link");
 assert(!formatted.text.includes("Seller email:"), "blank handoff fields are omitted");
 assert(!formatted.text.includes("Additional Notes:"), "blank additional notes stay out of the handoff email");
 const notedMail = formatHandoffEmail({
@@ -385,6 +400,7 @@ await fetch(`${base}/api/deals/${mockedBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/mock-arv" }),
 });
+await answerArvUnderwritten(mockedBody, "yes");
 const mockPhotos = mockedBody.steps.find((step) => step.key === "acq.photos");
 const mockHouse = mockedBody.steps.find((step) => step.key === "acq.openhouse");
 await fetch(`${base}/api/deals/${mockedBody.id}/links`, {
@@ -458,6 +474,7 @@ await fetch(`${base}/api/deals/${attachBody.deal.id}/links`, {
     photosUrl: "https://photos.example.com/attach",
   }),
 });
+await answerArvUnderwritten(attachBody.deal, "yes");
 await fetch(`${base}/api/deals/${attachBody.deal.id}/tasks/${attachBody.deal.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -483,6 +500,7 @@ await fetch(`${base}/api/deals/${cachedBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/cache-arv" }),
 });
+await answerArvUnderwritten(cachedBody, "yes");
 await fetch(`${base}/api/deals/${cachedBody.id}/links`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -509,6 +527,7 @@ await fetch(`${base}/api/deals/${explicitBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/from-arv" }),
 });
+await answerArvUnderwritten(explicitBody, "yes");
 await fetch(`${base}/api/deals/${explicitBody.id}/links`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -1176,6 +1195,7 @@ await fetch(`${base}/api/deals/${notesDealBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/notes-arv" }),
 });
+await answerArvUnderwritten(notesDealBody, "yes");
 await fetch(`${base}/api/deals/${notesDealBody.id}/links`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -1210,6 +1230,7 @@ await fetch(`${base}/api/deals/${pushNotesBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/notes-push-arv" }),
 });
+await answerArvUnderwritten(pushNotesBody, "yes");
 await fetch(`${base}/api/deals/${pushNotesBody.id}/links`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -1264,6 +1285,7 @@ assert(appSource.includes("Asked seller, not scheduled yet") && appSource.includ
 assert(appSource.includes("Holiday:") && appSource.includes("legend-holiday") && appSource.includes("house-cal-day"), "the open house calendar highlights holidays");
 assert(appSource.includes("Pick scheduled date") && appSource.includes("photo-calendar"), "photos still uses the scheduled-date calendar");
 assert(appSource.includes("Checking link...") && appSource.includes("ARV_AUTOSAVE_MS") && appSource.includes('input.addEventListener("paste"'), "ARV links autosave on paste with a checking status");
+assert(appSource.includes("Has it been underwritten within the last 2 weeks?") && appSource.includes("data-underwritten") && appSource.includes("Sent to Kane (kane@selltoltd.com) to underwrite") && appSource.includes("Add the ARV sheet link to send to Kane for underwriting"), "the ARV section asks whether the property was underwritten in the last 2 weeks");
 assert(appSource.includes("PHOTOS_AUTOSAVE_MS") && appSource.includes("queuePhotosAutosave") && appSource.includes('input.dataset.link === "photos"'), "Photos links autosave on paste, blur, and debounce");
 assert(appSource.includes("Photos provided via Photos link"), "Sent to TC Docs shows Photos provided via the Photos link");
 assert(appSource.includes("arv-address-warn") && appSource.includes("arvAddressWarning") && !appSource.includes("Save anyway"), "a mismatched ARV sheet shows an address warning and still saves");
@@ -1708,6 +1730,7 @@ await fetch(`${base}/api/deals/${unavailableBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/unavailable-arv" }),
 });
+await answerArvUnderwritten(unavailableBody, "yes");
 await fetch(`${base}/api/deals/${unavailableBody.id}/tasks/${unavailablePhotoStep.id}/submit`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
@@ -1734,6 +1757,7 @@ await fetch(`${base}/api/deals/${toggleBody.id}/links`, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/toggle-arv" }),
 });
+await answerArvUnderwritten(toggleBody, "yes");
 nextBook = { ok: true, eventId: "evt-photo-toggle", invited: ["nathan@example.com"] };
 await fetch(`${base}/api/deals/${toggleBody.id}/tasks/${togglePhotoStep.id}/submit`, {
   method: "POST",
@@ -1841,6 +1865,7 @@ async function readyOpenHouseDeal(street, eventId) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ arvSheetUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(street)}-arv` }),
   });
+  await answerArvUnderwritten(body, "yes");
   nextBook = { ok: true, eventId: `${eventId}-photo`, invited: ["nathan@example.com"] };
   await fetch(`${base}/api/deals/${body.id}/tasks/${body.steps.find((step) => step.key === "acq.photos").id}/submit`, {
     method: "POST",
@@ -2021,6 +2046,7 @@ async function readyResimpliDeal(street, extras = {}) {
       photosUrl: "https://photos.example.com/resimpli",
     }),
   });
+  await answerArvUnderwritten(body.deal, "yes");
   await fetch(`${base}/api/deals/${body.deal.id}/tasks/${body.deal.steps.find((step) => step.key === "acq.openhouse").id}/submit`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2045,6 +2071,7 @@ assert(pendingCall.rawBody === JSON.stringify(pendingCall.body) && pendingCall.r
   assert(!!match && match[2] === expected, "the REsimpli webhook signs the timestamp and exact body");
 }
 assert(pendingCall.body.event === "deal_pushed_to_tc" && pendingCall.body.address === "31 REsimpli Sync Ave" && pendingCall.body.sellerName === "REsimpli Seller" && pendingCall.body.sellerEmail === "seller@example.com", "the REsimpli webhook payload includes deal and seller fields");
+assert(pendingCall.body.underwrittenWithinLast2Weeks === "Yes", "the REsimpli webhook payload includes the underwriting answer");
 assert(pendingCall.body.contractDownloadUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${pendingDeal.id}/contract` && pendingCall.body.callbackUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${pendingDeal.id}/resimpli-sync`, "the REsimpli webhook uses the public app origin for contract and callback URLs");
 assert(pendingCall.body.contractFilename === "31 REsimpli Sync Ave Signed Contract.pdf" && pendingCall.body.photosLink === "https://photos.example.com/resimpli", "the REsimpli webhook includes the stored contract filename and photos link");
 assert(!pendingCall.rawBody.includes("resimpli-test-secret") && !pendingCall.signature.includes("resimpli-test-secret") && pendingCall.authorization.includes("resimpli-test-secret"), "the webhook secret is sent only in Authorization and is not in the body or signature header");
@@ -2146,7 +2173,8 @@ assert(pendingQueueHeader.ok, "the pending REsimpli queue accepts X-Resimpli-Syn
 const queuedUnauthorized = pendingQueueBody.deals.find((deal) => deal.dealId === String(unauthorizedDeal.id));
 assert(!!queuedUnauthorized, "pushed deals with a null REsimpli status appear in the pending queue");
 assert(queuedUnauthorized.address === "33 REsimpli Unauthorized Ave" && queuedUnauthorized.callbackUrl === `https://ltd-process.apps.grok.bot/api/integrations/deals/${unauthorizedDeal.id}/resimpli-sync`, "pending queue deals reuse the webhook payload fields");
-assert(["dealId", "address", "sellerName", "sellerPhone", "sellerEmail", "repName", "repEmail", "arvLink", "arvWarning", "photosStatus", "photosScheduledAt", "photosLink", "openHouseStatus", "openHouseScheduledAt", "additionalNotes", "pushedAt", "callbackUrl"].every((key) => Object.prototype.hasOwnProperty.call(queuedUnauthorized, key)), "pending queue deals include every webhook payload field");
+assert(["dealId", "address", "sellerName", "sellerPhone", "sellerEmail", "repName", "repEmail", "arvLink", "arvWarning", "underwrittenWithinLast2Weeks", "photosStatus", "photosScheduledAt", "photosLink", "openHouseStatus", "openHouseScheduledAt", "additionalNotes", "pushedAt", "callbackUrl"].every((key) => Object.prototype.hasOwnProperty.call(queuedUnauthorized, key)), "pending queue deals include every webhook payload field");
+assert(queuedUnauthorized.underwrittenWithinLast2Weeks === "Yes", "the pending REsimpli queue includes the underwriting answer");
 assert(pendingQueueBody.deals.some((deal) => deal.dealId === String(retryDeal.id)), "manual Sync leaves the deal pending in the pull queue");
 assert(!pendingQueueBody.deals.some((deal) => deal.dealId === String(pendingDeal.id)), "synced deals stay out of the pending REsimpli queue");
 
@@ -2190,6 +2218,7 @@ async function readyCategoryDeal(street, photos) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ arvSheetUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(street)}-arv` }),
   });
+  await answerArvUnderwritten(body, "yes");
   if (photos.link) {
     await fetch(`${base}/api/deals/${body.id}/links`, {
       method: "POST",
@@ -2368,6 +2397,135 @@ assert(!afterCleanup.deals.some((deal) => isLiveTestDealStreet(deal.profile?.str
 globalThis.fetch = beforeCleanupFetch;
 delete process.env.NATHAN_CALENDAR_BRIDGE_URL;
 delete process.env.NATHAN_CALENDAR_BRIDGE_SECRET;
+
+const { takeCapturedUnderwriteMail, formatArvUnderwriteEmail, formatHandoffEmail: formatHandoffAgain } = await import("./handoff-email.js");
+takeCapturedUnderwriteMail();
+
+const underwriteDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "50 Underwrite Ave", hbsName: "Andrew", purchasePrice: "51000", dateUc: "2026-12-17" }),
+});
+const underwriteBody = await underwriteDeal.json();
+const underwriteYes = await answerArvUnderwritten(underwriteBody, "yes");
+assert(underwriteYes.body.deal.arvUnderwritten === "yes" && !underwriteYes.body.deal.steps.find((step) => step.key === "acq.arv").done, "Yes saves even before the ARV link is pasted");
+const underwriteNoEarly = await answerArvUnderwritten(underwriteBody, "no");
+assert(underwriteNoEarly.body.deal.arvUnderwritten === "no" && !underwriteNoEarly.body.deal.arvUnderwriteEmailSentAt, "No saves before the ARV link and does not email Kane yet");
+assert(takeCapturedUnderwriteMail().length === 0, "Kane is not emailed when No is saved without an ARV sheet link");
+const underwriteCleared = await answerArvUnderwritten(underwriteBody, "");
+assert(!underwriteCleared.body.deal.arvUnderwritten, "clicking the selected underwriting answer clears it");
+await answerArvUnderwritten(underwriteBody, "no");
+const underwriteYesToggle = await answerArvUnderwritten(underwriteBody, "yes");
+assert(underwriteYesToggle.body.deal.arvUnderwritten === "yes", "the underwriting answer can toggle from No to Yes");
+await answerArvUnderwritten(underwriteBody, "no");
+assert(takeCapturedUnderwriteMail().length === 0, "changing away from No before the ARV link is saved does not email Kane");
+await fetch(`${base}/api/deals/${underwriteBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/underwrite-arv" }),
+});
+const afterLinkNo = await fetch(`${base}/api/deals/${underwriteBody.id}`).then((res) => res.json());
+const firstKaneMail = takeCapturedUnderwriteMail();
+assert(afterLinkNo.arvUnderwritten === "no" && afterLinkNo.arvSheetUrl && afterLinkNo.steps.find((step) => step.key === "acq.arv").done, "saving the ARV link after No completes ARV");
+assert(afterLinkNo.arvUnderwriteEmailSentAt && firstKaneMail.length === 1 && firstKaneMail[0].to === "kane@selltoltd.com", "Kane is emailed once the ARV link is saved on a No answer");
+assert(firstKaneMail[0].text.includes("ARV sheet: https://docs.google.com/spreadsheets/d/underwrite-arv") && firstKaneMail[0].html.includes("https://docs.google.com/spreadsheets/d/underwrite-arv"), "the Kane email includes the ARV sheet link prominently");
+assert(firstKaneMail[0].text.includes("50 Underwrite Ave") && firstKaneMail[0].text.includes("Andrew") && firstKaneMail[0].text.includes("https://ltd-process.apps.grok.bot"), "the Kane email includes the property, rep, and LTD Process link");
+await answerArvUnderwritten(underwriteBody, "no");
+assert(takeCapturedUnderwriteMail().length === 0, "repeat No clicks do not email Kane again");
+await answerArvUnderwritten(underwriteBody, "yes");
+await answerArvUnderwritten(underwriteBody, "no");
+assert(takeCapturedUnderwriteMail().length === 0, "Kane is emailed at most once per deal");
+
+const linkFirstDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "51 Underwrite Link First", hbsName: "Andrew", purchasePrice: "52000", dateUc: "2026-12-17" }),
+});
+const linkFirstBody = await linkFirstDeal.json();
+await fetch(`${base}/api/deals/${linkFirstBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/link-first-arv" }),
+});
+assert(takeCapturedUnderwriteMail().length === 0, "saving an ARV link without a No answer does not email Kane");
+const linkFirstNo = await answerArvUnderwritten(linkFirstBody, "no");
+const linkFirstMail = takeCapturedUnderwriteMail();
+assert(linkFirstNo.body.deal.arvUnderwriteEmailSentAt && linkFirstMail.length === 1 && linkFirstMail[0].text.includes("https://docs.google.com/spreadsheets/d/link-first-arv"), "No after a saved ARV link emails Kane immediately with the sheet");
+const noHandoff = formatHandoffAgain(linkFirstNo.body.deal);
+assert(noHandoff.text.includes("Underwritten within last 2 weeks: No — sent to Kane"), "the TC handoff email shows No sent to Kane");
+const formattedUnderwrite = formatArvUnderwriteEmail(linkFirstNo.body.deal);
+assert(formattedUnderwrite.text.startsWith("Please underwrite:") && formattedUnderwrite.html.includes("ARV sheet:"), "the underwrite email format names the property and ARV sheet");
+
+const checklistDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "52 Checklist Underwrite", hbsName: "Andrew", purchasePrice: "53000", dateUc: "2026-12-17" }),
+});
+const checklistBody = await checklistDeal.json();
+const checklistYes = await fetch(`${base}/api/checklist/${checklistBody.repToken}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ step: "acq.arv", underwritten: "yes" }),
+});
+const checklistYesBody = await checklistYes.json();
+assert((checklistYes.ok || checklistYes.status === 422) && checklistYesBody.deal.arvUnderwritten === "yes", "a checklist link can save Yes for the underwriting question");
+const taskNo = await fetch(`${base}/api/task/${checklistBody.repToken}/submit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ step: "acq.arv", underwritten: "no" }),
+});
+const taskNoBody = await taskNo.json();
+assert((taskNo.ok || taskNo.status === 422) && taskNoBody.deal.arvUnderwritten === "no" && !taskNoBody.deal.arvUnderwriteEmailSentAt, "a task link can save No without emailing Kane before the ARV sheet");
+assert(takeCapturedUnderwriteMail().length === 0, "checklist No without an ARV link does not email Kane");
+await fetch(`${base}/api/checklist/${checklistBody.repToken}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/checklist-underwrite-arv" }),
+});
+const checklistAfter = await fetch(`${base}/api/checklist/${checklistBody.repToken}`).then((res) => res.json());
+const checklistMail = takeCapturedUnderwriteMail();
+assert(checklistAfter.steps.find((step) => step.key === "acq.arv").done && checklistAfter.arvUnderwriteEmailSentAt, "saving the ARV link on a checklist No answer completes ARV and emails Kane");
+assert(checklistMail.length === 1 && checklistMail[0].to === "kane@selltoltd.com" && checklistMail[0].text.includes("checklist-underwrite-arv"), "the checklist-triggered Kane email includes the ARV sheet link");
+
+const olderDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "53 Older Arv Deal", hbsName: "Andrew", purchasePrice: "54000", dateUc: "2026-12-17" }),
+});
+const olderBody = await olderDeal.json();
+await fetch(`${base}/api/deals/${olderBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/older-arv" }),
+});
+await listedRun(
+  "UPDATE tasks SET status = 'complete' WHERE deal_id = ? AND template_key = 'acq.arv'",
+  [olderBody.id],
+);
+const olderView = await fetch(`${base}/api/deals/${olderBody.id}`).then((res) => res.json());
+assert(olderView.arvSheetUrl && !olderView.arvUnderwritten && !olderView.steps.find((step) => step.key === "acq.arv").done, "an older deal with an ARV link stays incomplete until the underwriting question is answered");
+const olderAnswer = await answerArvUnderwritten(olderBody, "yes");
+assert(olderAnswer.body.deal.steps.find((step) => step.key === "acq.arv").done, "an older unanswered deal stays editable and can complete ARV");
+
+const failDeal = await fetch(`${base}/api/deals`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ street: "54 Underwrite Mail Fail", hbsName: "Andrew", purchasePrice: "55000", dateUc: "2026-12-17" }),
+});
+const failBody = await failDeal.json();
+await fetch(`${base}/api/deals/${failBody.id}/links`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ arvSheetUrl: "https://docs.google.com/spreadsheets/d/fail-arv" }),
+});
+delete process.env.LTD_CAPTURE_MAIL;
+process.env.LTD_UNDERWRITE_MAIL_FAIL = "1";
+const failNo = await answerArvUnderwritten(failBody, "no");
+assert(failNo.body.deal.arvUnderwritten === "no" && !failNo.body.deal.arvUnderwriteEmailSentAt && /Could not email Kane/.test(failNo.body.deal.arvUnderwriteEmailError || ""), "a failed Kane email still saves No and does not mark the email sent");
+assert(takeCapturedUnderwriteMail().length === 0, "a failed Kane email does not capture or send a live message");
+delete process.env.LTD_UNDERWRITE_MAIL_FAIL;
+process.env.LTD_CAPTURE_MAIL = "1";
+assert(!process.env.SMTP_HOST, "underwrite tests do not use a live SMTP host");
 
 server.close();
 if (failed) {

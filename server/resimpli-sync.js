@@ -81,7 +81,7 @@ async function sellerPhone(dealId) {
 }
 
 export async function buildResimpliPayload(dealId) {
-  const { acqView } = await import("./logic.js");
+  const { acqView, arvUnderwrittenLabel } = await import("./logic.js");
   const deal = await acqView(dealId);
   const origin = appOrigin();
   const contract = await storedSignedContract(dealId);
@@ -98,6 +98,7 @@ export async function buildResimpliPayload(dealId) {
     repEmail: nullable(deal.repEmail),
     arvLink: nullable(deal.arvSheetUrl),
     arvWarning: nullable(deal.arvAddressWarning),
+    underwrittenWithinLast2Weeks: nullable(arvUnderwrittenLabel(deal)),
     photosStatus: photosStatus(deal),
     photosScheduledAt: nullable(deal.photoSlotStartIso || photos?.values?.datetime),
     photosLink: nullable(deal.photosUrl),

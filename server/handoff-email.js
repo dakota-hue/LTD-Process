@@ -1,6 +1,6 @@
 import { asBuffer, one } from "./db.js";
 import { HBS_EMAIL } from "./fields.js";
-import { acqView, readHttpUrl } from "./logic.js";
+import { acqView, arvUnderwrittenLabel, readHttpUrl } from "./logic.js";
 
 const DEFAULT_APP_URL = "https://ltd-process.apps.grok.bot";
 
@@ -82,6 +82,7 @@ function rows(deal) {
     ["Additional terms", deal.additionalTerms],
     ["Additional Notes", deal.additionalNotes],
     ["ARV sheet", readHttpUrl(deal.arvSheetUrl)],
+    ["Underwritten within last 2 weeks", arvUnderwrittenLabel(deal)],
     ["Photos", stepLine(photos, "photos") || (readHttpUrl(deal.photosUrl) ? "Provided via Photos link" : "")],
     ["Photos link", readHttpUrl(deal.photosUrl)],
     ["Open house", stepLine(house, "openhouse")],
@@ -369,6 +370,88 @@ export async function sendAuthEmail({ to, name, purpose, token }) {
   if (smtpHost) await sendWithSmtp({ to, from, subject: message.subject, text: message.text, html: message.html });
   else await sendWithResend({ to, from, subject: message.subject, text: message.text, html: message.html });
   return { sent: true, to };
+}
+
+const capturedUnderwriteMail = [];
+
+export function takeCapturedUnderwriteMail() {
+  return capturedUnderwriteMail.splice(0, capturedUnderwriteMail.length);
+}
+
+export function arvUnderwriteRecipient() {
+  return "kane@selltoltd.com";
+}
+
+export function formatArvUnderwriteEmail(deal) {
+  const address = deal.address || deal.street || "the property";
+  const arvLink = readHttpUrl(deal.arvSheetUrl || deal.arv_sheet_url);
+  const rep = [deal.rep || deal.hbs_name, deal.repEmail || deal.acquisitions_rep_email].filter(Boolean).join(" · ");
+  const subject = `Please underwrite: ${address}`;
+  const details = [
+    ["ARV sheet", arvLink],
+    ["Property address", address],
+    ["Acquisitions rep", rep],
+    ["Seller", deal.seller || deal.seller_name || ""],
+    ["Purchase price", deal.price != null && deal.price !== "" ? money(deal.price) : money(deal.purchase_price)],
+    ["Additional Notes", deal.additionalNotes || deal.additional_notes || ""],
+  ].filter(([, value]) => String(value || "").trim());
+  const text = [
+    subject,
+    "",
+    "Please underwrite this property. It has not been underwritten within the last 2 weeks.",
+    "",
+    `ARV sheet: ${arvLink}`,
+    "",
+    ...details.filter(([label]) => label !== "ARV sheet").map(([label, value]) => `${label}: ${value}`),
+    "",
+    `Open LTD Process: ${appOrigin()}`,
+  ].join("\n");
+  const htmlRows = details.map(([label, value]) => {
+    const safe = esc(value);
+    const linked = /^https?:\/\//i.test(value)
+      ? `<a href="${safe}" style="color:#1d4f91">${safe}</a>`
+      : safe;
+    const weight = label === "ARV sheet" ? "font-weight:700" : "";
+    return `<tr><td style="padding:6px 12px 6px 0;color:#5c6570;vertical-align:top;${weight}">${esc(label)}</td><td style="padding:6px 0;${weight}">${linked}</td></tr>`;
+  }).join("");
+  const html = `<!DOCTYPE html><html><body style="margin:0;background:#f4f6f8;font-family:Arial,sans-serif;color:#1b1f24">
+    <div style="max-width:640px;margin:24px auto;background:#fff;border:1px solid #e3e7ec;border-radius:12px;padding:24px">
+      <p style="margin:0 0 4px;font-size:12px;letter-spacing:.08em;color:#5c6570">LTD PROPERTY GROUP</p>
+      <h1 style="margin:0 0 16px;font-size:22px">Please underwrite this property</h1>
+      <p style="margin:0 0 16px">It has not been underwritten within the last 2 weeks.</p>
+      <p style="margin:0 0 16px"><strong>ARV sheet:</strong> <a href="${esc(arvLink)}" style="color:#1d4f91">${esc(arvLink)}</a></p>
+      <table style="border-collapse:collapse;width:100%">${htmlRows}</table>
+      <p style="margin:20px 0 0"><a href="${appOrigin()}" style="color:#1d4f91">Open this deal in LTD Process</a></p>
+    </div>
+  </body></html>`;
+  return { subject, text, html, arvLink };
+}
+
+export async function sendArvUnderwriteEmail(dealId) {
+  const to = arvUnderwriteRecipient();
+  const deal = await acqView(dealId);
+  const arvLink = readHttpUrl(deal.arvSheetUrl);
+  if (!arvLink) return { sent: false, reason: "Add the ARV sheet link to send to Kane for underwriting" };
+  const message = formatArvUnderwriteEmail(deal);
+  if (process.env.LTD_CAPTURE_MAIL === "1") {
+    capturedUnderwriteMail.push({ to, from: process.env.SMTP_FROM?.trim() || "LTD Process <docs@selltoltd.com>", ...message });
+    return { sent: true, to };
+  }
+  if (process.env.LTD_UNDERWRITE_MAIL_FAIL === "1") {
+    return { sent: false, reason: "Could not email Kane to underwrite. The No answer is saved." };
+  }
+  const smtpHost = process.env.SMTP_HOST?.trim() || "";
+  if (!smtpHost) {
+    return { sent: false, reason: "Email is not configured. The No answer is saved." };
+  }
+  try {
+    const from = process.env.SMTP_FROM?.trim() || "LTD Process <docs@selltoltd.com>";
+    await sendWithSmtp({ to, from, subject: message.subject, text: message.text, html: message.html });
+    return { sent: true, to };
+  } catch (error) {
+    console.error("ARV underwrite email failed", error);
+    return { sent: false, reason: "Could not email Kane to underwrite. The No answer is saved." };
+  }
 }
 
 export async function sendRepReadyEmail(dealId) {
