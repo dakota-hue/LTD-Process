@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { one, run } from "./db.js";
 import { dealByRepToken, emailForRep, httpError } from "./logic.js";
-import { HBS_EMAIL, isDeskManagerEmail } from "./fields.js";
+import { HBS_EMAIL, RETIRED_REPS, UNLISTED_REPS, isDeskManagerEmail } from "./fields.js";
 
 const COOKIE = "ltd_session";
 const WEEK = 14 * 24 * 60 * 60;
@@ -138,10 +138,14 @@ export async function actorFromCookie(req) {
   const right = Buffer.from(expected);
   if (left.length !== right.length || !timingSafeEqual(left, right)) return null;
   const user = await one(
-    "SELECT id, name, email, role, title, hbs_name FROM users WHERE id = ? AND password_hash IS NOT NULL AND password_hash <> ''",
+    "SELECT id, name, email, role, title, hbs_name FROM users WHERE id = ?",
     [Number(payload.uid)],
   );
   if (!user) return null;
+  const email = String(user.email || "").trim().toLowerCase();
+  const name = String(user.hbs_name || user.name || "").trim().toLowerCase();
+  if (RETIRED_REPS.some((rep) => String(rep.email || "").toLowerCase() === email || rep.name.toLowerCase() === name)) return null;
+  if (UNLISTED_REPS.some((rep) => rep.toLowerCase() === name)) return null;
   return { ...user, source: "account" };
 }
 
@@ -278,7 +282,7 @@ async function userByEmail(email) {
   return one("SELECT * FROM users WHERE lower(email) = ?", [clean]);
 }
 
-async function knownRepIdentity(email) {
+export async function knownRepIdentity(email) {
   const clean = cleanEmail(email);
   if (!clean.includes("@")) return null;
   const user = await userByEmail(clean);
@@ -460,6 +464,9 @@ export function isPublicAuthPath(routePath) {
     || routePath === "/api/auth/setup-status"
     || routePath === "/api/auth/request-link"
     || routePath === "/api/auth/setup-link"
+    || routePath === "/api/auth/google"
+    || routePath === "/api/auth/google/callback"
+    || routePath === "/api/auth/google/status"
     || routePath === "/api/intake/signed-contract"
   ) {
     return true;

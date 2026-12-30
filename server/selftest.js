@@ -1269,6 +1269,7 @@ assert(!appSource.includes("Create manager account") && !appSource.includes("set
 assert(appSource.includes("const formEl = event.currentTarget") && appSource.includes("if (formEl.isConnected) formEl.reset()") && !appSource.includes("event.currentTarget.reset()"), "Team Accounts resets the captured form after the save finishes");
 assert(!appSource.includes("Create your LTD Process login") && !appSource.includes("/setup`,") && appSource.includes("First time here? Set up password") && appSource.includes("Send setup link") && appSource.includes("Forgot Password"), "the desk offers emailed first-time setup and password reset");
 assert(appSource.includes("This deal link cannot create a password") && appSource.includes("Set up password to open this checklist"), "a first-time deal link asks for an emailed setup link");
+assert(appSource.includes("Sign in with Google") && appSource.includes("/api/auth/google?returnTo="), "the sign-in screen offers Sign in with Google");
 assert(!/publish review|security review|checklist-link password/i.test(appSource), "UI copy does not mention a review");
 assert(appSource.includes("Sent to TC Docs") && appSource.includes("sent-deal") && appSource.includes("collapsed"), "pushed deals move into a collapsed Sent to TC Docs tab");
 assert(["New Contracts", "Needs photos", "Photos Scheduled", "In Dispo Process", "Waiting on seller (all docs good)", "Seller Issues (Active lawsuits)", "Seller Ghosting", "Needs renegotiated", "Needs Scheduled", "In Project Management", "On Market", "Scheduled to close", "PLOTS", "SOLD", "Affidavit record only", "RELEASES", "FROR"].every((name) => appSource.includes(`"${name}"`)), "Sent to TC Docs lists the 17 Master Deal Sheet categories");
@@ -3017,6 +3018,160 @@ assert(!process.env.SMTP_HOST, "manual upload Push to TC tests do not use a live
 globalThis.fetch = beforeUploadWebhookFetch;
 delete process.env.RESIMPLI_SYNC_WEBHOOK_URL;
 delete process.env.RESIMPLI_SYNC_WEBHOOK_SECRET;
+
+const googleStatusOff = await nativeFetch(`${base}/api/auth/google/status`).then((res) => res.json());
+assert(googleStatusOff.configured === false, "Google sign-in stays unconfigured when secrets are missing");
+const googleStartOff = await nativeFetch(`${base}/api/auth/google`, { redirect: "manual" });
+assert(googleStartOff.status === 302 && String(googleStartOff.headers.get("location") || "").includes("google_error="), "unconfigured Google sign-in redirects back to login without crashing");
+assert(googleStartOff.status !== 401, "Google auth routes stay public when secrets are missing");
+
+process.env.GOOGLE_CLIENT_ID = "ltd-google-client-id";
+process.env.GOOGLE_CLIENT_SECRET = "ltd-google-client-secret";
+const { generateKeyPairSync, sign: signGoogleJwt } = await import("node:crypto");
+const googleKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const googleJwk = googleKeys.publicKey.export({ format: "jwk" });
+googleJwk.kid = "ltd-test-kid";
+googleJwk.alg = "RS256";
+googleJwk.use = "sig";
+let googleProfile = { email: "andrew@selltoltd.com", email_verified: true, name: "Andrew", nonce: "" };
+function signGoogleIdToken(payload) {
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", kid: "ltd-test-kid", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = signGoogleJwt("RSA-SHA256", Buffer.from(`${header}.${body}`), googleKeys.privateKey).toString("base64url");
+  return `${header}.${body}.${sig}`;
+}
+const beforeGoogleFetch = globalThis.fetch;
+globalThis.fetch = async (url, options = {}) => {
+  const target = String(url);
+  if (target.startsWith("https://oauth2.googleapis.com/token")) {
+    const idToken = signGoogleIdToken({
+      iss: "https://accounts.google.com",
+      aud: process.env.GOOGLE_CLIENT_ID,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      email: googleProfile.email,
+      email_verified: googleProfile.email_verified,
+      nonce: googleProfile.nonce,
+    });
+    return new Response(JSON.stringify({ access_token: "google-access", id_token: idToken, token_type: "Bearer" }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  if (target.startsWith("https://www.googleapis.com/oauth2/v3/certs")) {
+    return new Response(JSON.stringify({ keys: [googleJwk] }), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  if (target.startsWith("https://openidconnect.googleapis.com/v1/userinfo")) {
+    return new Response(JSON.stringify(googleProfile), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  return beforeGoogleFetch(url, options);
+};
+
+async function startGoogle(returnTo = "/") {
+  const res = await nativeFetch(`${base}/api/auth/google?returnTo=${encodeURIComponent(returnTo)}`, { redirect: "manual" });
+  const cookies = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
+  const location = String(res.headers.get("location") || "");
+  const redirected = location.startsWith("http") ? new URL(location) : null;
+  return {
+    res,
+    cookies,
+    location,
+    state: redirected?.searchParams.get("state") || "",
+    nonce: redirected?.searchParams.get("nonce") || "",
+    cookieHeader: cookies.map((item) => item.split(";")[0]).join("; "),
+  };
+}
+
+async function finishGoogle({ cookieHeader, state, code = "google-code" }) {
+  const params = new URLSearchParams();
+  if (code) params.set("code", code);
+  if (state) params.set("state", state);
+  return nativeFetch(`${base}/api/auth/google/callback?${params.toString()}`, {
+    redirect: "manual",
+    headers: cookieHeader ? { cookie: cookieHeader } : {},
+  });
+}
+
+const googleStatusOn = await nativeFetch(`${base}/api/auth/google/status`).then((res) => res.json());
+assert(googleStatusOn.configured === true, "Google sign-in reports configured when both secrets are set");
+const googlePublic = await nativeFetch(`${base}/api/deals`);
+assert(googlePublic.status === 401, "the deal list still requires a session after Google routes are added");
+const googleStart = await startGoogle("/task/google-return-token");
+assert(googleStart.res.status === 302 && googleStart.location.startsWith("https://accounts.google.com/o/oauth2/v2/auth"), "Google sign-in redirects to Google");
+assert(googleStart.location.includes("scope=openid+email+profile") || googleStart.location.includes("scope=openid%20email%20profile"), "Google sign-in requests openid email profile");
+assert(googleStart.location.includes("hd=selltoltd.com"), "Google sign-in hints the selltoltd.com hosted domain");
+assert(decodeURIComponent(googleStart.location).includes(`${base}/api/auth/google/callback`), "Google sign-in uses the app callback URL");
+assert(googleStart.cookies.some((item) => item.startsWith("ltd_google_oauth=") && /HttpOnly/i.test(item) && /SameSite=Lax/i.test(item)), "Google sign-in stores CSRF state in an HttpOnly SameSite=Lax cookie");
+
+googleProfile = { email: "Andrew@SellToLtd.com", email_verified: true, name: "Andrew", nonce: googleStart.nonce };
+const andrewGoogle = await finishGoogle({ cookieHeader: googleStart.cookieHeader, state: googleStart.state });
+const andrewGoogleCookies = typeof andrewGoogle.headers.getSetCookie === "function" ? andrewGoogle.headers.getSetCookie() : [];
+const andrewGoogleCookie = andrewGoogleCookies.map((item) => item.split(";")[0]).join("; ");
+assert(andrewGoogle.status === 302 && andrewGoogle.headers.get("location") === "/task/google-return-token", "Google sign-in returns a rep to the deal link");
+assert(andrewGoogleCookie.includes("ltd_session="), "Google sign-in sets the normal session cookie");
+const andrewGoogleMe = await nativeFetch(`${base}/api/me`, { headers: { cookie: andrewGoogleCookie } }).then((res) => res.json());
+assert(andrewGoogleMe.role === "team" && String(andrewGoogleMe.email).toLowerCase() === "andrew@selltoltd.com", "an active rep keeps the team role after Google sign-in");
+
+const dakotaBefore = await listedOne("SELECT role FROM users WHERE lower(email) = ?", ["dakota@selltoltd.com"]);
+const dakotaStart = await startGoogle("/");
+googleProfile = { email: "dakota@selltoltd.com", email_verified: true, name: "Dakota", nonce: dakotaStart.nonce };
+const dakotaGoogle = await finishGoogle({ cookieHeader: dakotaStart.cookieHeader, state: dakotaStart.state });
+const dakotaGoogleCookie = (typeof dakotaGoogle.headers.getSetCookie === "function" ? dakotaGoogle.headers.getSetCookie() : []).map((item) => item.split(";")[0]).join("; ");
+const dakotaGoogleMe = await nativeFetch(`${base}/api/me`, { headers: { cookie: dakotaGoogleCookie } }).then((res) => res.json());
+const dakotaAfter = await listedOne("SELECT role FROM users WHERE lower(email) = ?", ["dakota@selltoltd.com"]);
+assert(dakotaGoogle.status === 302 && dakotaGoogleMe.role === "manager" && dakotaAfter?.role === dakotaBefore?.role, "a manager keeps manager access after Google sign-in");
+
+const daphneBefore = await listedOne("SELECT id, role, password_hash FROM users WHERE lower(email) = ?", ["daphne@selltoltd.com"]);
+const daphneStart = await startGoogle("/");
+googleProfile = { email: "daphne@selltoltd.com", email_verified: true, name: "Daphne", nonce: daphneStart.nonce };
+const daphneGoogle = await finishGoogle({ cookieHeader: daphneStart.cookieHeader, state: daphneStart.state });
+const daphneGoogleCookie = (typeof daphneGoogle.headers.getSetCookie === "function" ? daphneGoogle.headers.getSetCookie() : []).map((item) => item.split(";")[0]).join("; ");
+const daphneGoogleMe = await nativeFetch(`${base}/api/me`, { headers: { cookie: daphneGoogleCookie } }).then((res) => res.json());
+const daphneAfter = await listedOne("SELECT role, password_hash FROM users WHERE lower(email) = ?", ["daphne@selltoltd.com"]);
+assert(daphneGoogle.status === 302 && daphneGoogleMe.role === "team" && daphneGoogleMe.email === "daphne@selltoltd.com", "a first-time rep can sign in with Google before a password is set");
+assert(!daphneBefore?.password_hash && !daphneAfter?.password_hash, "Google sign-in does not create a password for a first-time rep");
+
+const usersBeforeUnknown = await listedOne("SELECT COUNT(*)::int AS n FROM users");
+const gmailStart = await startGoogle("/");
+googleProfile = { email: "andrew@gmail.com", email_verified: true, name: "Andrew", nonce: gmailStart.nonce };
+const gmailGoogle = await finishGoogle({ cookieHeader: gmailStart.cookieHeader, state: gmailStart.state });
+const gmailError = new URL(String(gmailGoogle.headers.get("location") || ""), base).searchParams.get("google_error");
+assert(gmailGoogle.status === 302 && gmailError === "Only @selltoltd.com Google accounts can sign in.", "a non-@selltoltd.com Google account is rejected");
+
+const unknownStart = await startGoogle("/");
+googleProfile = { email: "stranger@selltoltd.com", email_verified: true, name: "Stranger", nonce: unknownStart.nonce };
+const unknownGoogle = await finishGoogle({ cookieHeader: unknownStart.cookieHeader, state: unknownStart.state });
+const unknownLocation = String(unknownGoogle.headers.get("location") || "");
+const unknownError = new URL(unknownLocation, base).searchParams.get("google_error");
+const usersAfterUnknown = await listedOne("SELECT COUNT(*)::int AS n FROM users");
+assert(unknownGoogle.status === 302 && unknownError === "That Google account isn't on the active LTD Process team list.", "an unknown Google email is rejected");
+assert(Number(usersAfterUnknown?.n) === Number(usersBeforeUnknown?.n), "an unknown Google email does not create an account");
+
+const unverifiedStart = await startGoogle("/");
+googleProfile = { email: "andrew@selltoltd.com", email_verified: false, name: "Andrew", nonce: unverifiedStart.nonce };
+const unverifiedGoogle = await finishGoogle({ cookieHeader: unverifiedStart.cookieHeader, state: unverifiedStart.state });
+assert(unverifiedGoogle.status === 302 && !(typeof unverifiedGoogle.headers.getSetCookie === "function" ? unverifiedGoogle.headers.getSetCookie() : []).some((item) => item.startsWith("ltd_session=")), "an unverified Google email is rejected");
+
+const retiredStart = await startGoogle("/");
+googleProfile = { email: "ryan@selltoltd.com", email_verified: true, name: "Ryan", nonce: retiredStart.nonce };
+const retiredGoogle = await finishGoogle({ cookieHeader: retiredStart.cookieHeader, state: retiredStart.state });
+assert(retiredGoogle.status === 302 && new URL(String(retiredGoogle.headers.get("location") || ""), base).searchParams.get("google_error") === "That Google account isn't on the active LTD Process team list.", "a retired Google email is rejected");
+
+const missingState = await finishGoogle({ cookieHeader: "", state: "", code: "google-code" });
+assert(missingState.status === 302 && String(new URL(String(missingState.headers.get("location") || ""), base).searchParams.get("google_error") || "").includes("Google sign-in could not be verified"), "a missing OAuth state is rejected");
+const badStateStart = await startGoogle("/");
+const badState = await finishGoogle({ cookieHeader: badStateStart.cookieHeader, state: "not-the-state" });
+assert(badState.status === 302 && String(new URL(String(badState.headers.get("location") || ""), base).searchParams.get("google_error") || "").includes("Google sign-in could not be verified"), "an invalid OAuth state is rejected");
+
+const passwordStill = await nativeFetch(`${base}/api/auth/session`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "andrew@selltoltd.com", password: "andrew-password-2" }),
+});
+assert(passwordStill.ok, "email and password login still works after Google sign-in is added");
+
+globalThis.fetch = beforeGoogleFetch;
+delete process.env.GOOGLE_CLIENT_ID;
+delete process.env.GOOGLE_CLIENT_SECRET;
 
 const { stopOcrWorker } = await import("./contract-extract.js");
 await stopOcrWorker();
