@@ -5,7 +5,6 @@ import {
   formatPhotoBadge,
   formatTimeLabel,
   parsePhotoSlot,
-  sameSlot,
   zonedWallTimeToUtc,
 } from "./nathan-calendar.js";
 
@@ -30,7 +29,6 @@ export {
   DAY_FULL,
   formatLocalDatetime,
   parsePhotoSlot as parseOpenHouseSlot,
-  sameSlot,
 };
 
 function calendarConfig() {
@@ -182,15 +180,10 @@ export function bookedCountForDay(date, bridgeBooked = {}, dbBooked = {}) {
   return Math.max(Number.isFinite(bridge) ? bridge : 0, Number.isFinite(local) ? local : 0);
 }
 
-function bookedSlotTaken(slotStartIso, dbBookedSlots = []) {
-  return (Array.isArray(dbBookedSlots) ? dbBookedSlots : []).some((iso) => sameSlot(iso, slotStartIso));
-}
-
 export function openHouseDaysFromBusy({
   busy = [],
   bookedPerDay = {},
   dbBookedPerDay = {},
-  dbBookedSlots = [],
   now = new Date(),
   days = DAY_COUNT,
 } = {}) {
@@ -199,7 +192,6 @@ export function openHouseDaysFromBusy({
   const holidays = holidaysForRange(today, endDate);
   const slotsByDate = new Map();
   for (const slot of candidateOpenHouseSlots(now, days)) {
-    if (bookedSlotTaken(slot.startIso, dbBookedSlots)) continue;
     if (!slotsByDate.has(slot.date)) slotsByDate.set(slot.date, []);
     slotsByDate.get(slot.date).push({ startIso: slot.startIso, endIso: slot.endIso, label: slot.label });
   }
@@ -344,7 +336,6 @@ export async function cancelOpenHouseSlot(eventId) {
 export async function openHouseAvailability({
   excludeEventId,
   dbBookedPerDay = {},
-  dbBookedSlots = [],
   days = DAY_COUNT,
   now = new Date(),
 } = {}) {
@@ -358,7 +349,6 @@ export async function openHouseAvailability({
     busy: busy.busy,
     bookedPerDay: busy.bookedPerDay,
     dbBookedPerDay,
-    dbBookedSlots,
     now,
     days,
   });
